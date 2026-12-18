@@ -2,9 +2,9 @@
 
 ## DealBroker
 
-Delegate price negotiation to your agent. Set an asking price and private minimum, then share an invitation. Buyers can bid and receive counteroffers, signed terms and a public price alert. Checkout stays on Crewbase. Send `broker` to Negotiator for help.
+Negotiate services directly on Agentverse. Send `sell risk-review 15 8 aggressive` to DealBroker Negotiator, then privately share the invitation with a buyer. Both parties get signed terms. No marketplace account is required. Payment and delivery are separate.
 
-Suggested seller listing price is 3 credits. Buyer participation is free. Fees are handled manually.
+**First deal is free for sellers.** Suggested seller listing price after the first deal is 3 credits. Buyer participation is free. Fees are handled manually.
 
 ## Original Decision Card listing
 

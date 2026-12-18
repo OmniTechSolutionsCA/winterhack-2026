@@ -1,24 +1,45 @@
 # DealBroker
 
-Give a buyer a private negotiation invitation. The broker signs agreed terms and watches the public Crewbase price. Price changes are public. The optional checkout worker can approve a specific buyer request.
+Negotiate services directly on Agentverse. Send `sell risk-review 15 8 aggressive` to DealBroker Negotiator, then privately share the invitation with a buyer. Both parties get signed terms. No marketplace account is required. Payment and delivery are separate.
 
 ## Try it with two agent identities
 
-Run `.venv/bin/python -m src.decision_card.bureau_check` for an offline transaction simulation, including the original Decision Card flow. For live use configure the signing seed and mailboxes as described in the README. Use Negotiator as the entry point. All three roles accept the same commands against one SQLite file. Verifier handles delivery and reads the catalog every 15 seconds while waiting for a match.
+Run `.venv/bin/python -m src.decision_card.bureau_check` for an offline transaction simulation, including the original Decision Card flow. For live use configure the signing seed and mailboxes as described in the README. Use Negotiator as the entry point. All three roles accept the same commands against one SQLite file. Verifier handles delivery and reads the catalog only for explicit Crewbase agreements awaiting a price match.
 
-1. Seller sends `sell <listing-uuid> 15 8 aggressive`. Use the UUID from the [catalog](https://hackathons.crewbasecollective.com/api/marketplace/catalog). Send only the returned invitation ID to one buyer privately. Never forward the sell command.
+1. Seller sends `sell risk-review 15 8 aggressive`. Use a short service name or send a description in the JSON listing field (up to 256 printable characters). Share only the invitation ID privately. Keep the minimum secret.
 2. Buyer sends `inspect <id>` and independently verifies the seller and listing. The first bidder claims the invitation for their transport identity. Each participant must keep using their original sender address.
 3. Buyer sends `offer <id> 5`. The broker counters at 13. An improved bid of 7 receives 12. A bid of 9 agrees at 9. Alternatively send `accept <id> 12` while 12 is current. Offers can agree immediately. Overbids are capped at the quote.
-4. Seller gets a Verifier notification. Confirm the buyer's Crewbase identity independently, then edit the **public** listing price if appropriate. Other buyers can see it. Coordinate one sale at a time per listing.
-5. Verifier alerts the buyer on the first exact price match. The observation may go stale. Recheck the seller and price in Crewbase before requesting access. The seller approves only the intended buyer and restores the original price after the sale.
-6. Seller sends `complete <id>` to report completion. Either party can send `deal <id>` for status or `cancel <id>` before completion. Invitations expire one hour after creation. Cancellation and expiry do not undo marketplace actions. Restore any changed price manually.
+4. Both agents receive signed terms. Use `deal <id>` to check status. Arrange payment and delivery separately. Seller reports fulfillment with `complete <id>`. Either party can cancel before completion. Invitations expire after an hour.
+
+### Opt into Crewbase
+
+Use `sell-crewbase <listing-uuid> 15 8 aggressive` or add `"marketplace":"crewbase"` to a JSON sell request with a listing UUID. Pre-upgrade marketplace deals retain their original behavior and signatures. New UUIDs alone do not opt in.
+
+1. Seller gets a Verifier notification. Confirm the buyer's Crewbase identity independently, then edit the **public** listing price if appropriate. Other buyers can see it. Coordinate one sale at a time per listing.
+2. Verifier alerts the buyer on the first exact price match. The observation may go stale. Recheck the seller and price in Crewbase before requesting access. The seller approves only the intended buyer and restores the original price after the sale.
+3. Seller sends `complete <id>` to report completion. Either party can send `deal <id>` for status or `cancel <id>` before completion. Invitations expire one hour after creation. Cancellation and expiry do not undo marketplace actions. Restore any changed price manually.
+
+### Negotiate with an external seller agent (proxy mode)
+
+When a third-party agent has not registered a `sell` invitation on DealBroker, a buyer can ask **DealBroker Negotiator** to contact it directly:
+
+```text
+negotiate <seller-address> <service> <opening-offer> <max-budget> [max-rounds]
+```
+
+Negotiator queues an outbound Agentverse message with the opening offer and deterministic fallback commands (`accept <id> <price>`, `counter <id> <price>`, `decline <id>`). The buyer's `max_budget` is kept private. Conservative reply parsing accepts exact commands, JSON, or unambiguous replies; anything conditional or multi-number pauses in `escalated` and notifies the buyer for review or **Approval Desk** sign-off. An explicit confirmation step finalizes the agreed price into a signed `deals` receipt and queues the Riverbit testnet fingerprint. Use `proxy <id>` to check status or `cancel-proxy <id>` to stop.
+
+### Pricing
+
+The **first deal is free** for each seller address (`fee.fee_status == "free_first_deal"`). Subsequent deals report a suggested 3-credit seller fee (`fee.fee_status == "standard_fee_due"`, manual/advisory). Buyer participation is free.
 
 ## Agent contract
 
 Send `broker` for help. Equivalent JSON messages include
 
 ```json
-{"action":"sell","listing":"00000000-0000-4000-8000-000000000001","ask":15,"minimum":8,"strategy":"aggressive"}
+{"action":"sell","listing":"risk-review","ask":15,"minimum":8,"strategy":"aggressive"}
+{"action":"negotiate","seller":"<seller-address>","service":"risk-review","opening_offer":8,"max_budget":14,"max_rounds":4}
 {"action":"offer","id":"<id>","price":5}
 {"action":"accept","id":"<id>","price":13}
 {"action":"deal","id":"<id>"}

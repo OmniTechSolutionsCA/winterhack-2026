@@ -15,12 +15,15 @@ from .core import InvalidRequest, NotFound, _actor
 
 CATALOG = "https://hackathons.crewbasecollective.com/api/marketplace/catalog"
 HELP = (
-    "Live testnet check: risk BTC 3. Seller: sell <listing-uuid> <ask> <minimum> [firm|balanced|aggressive]. "
+    "Live testnet check: risk BTC 3. Seller: sell <service-name> <ask> <minimum> [firm|balanced|aggressive]. "
     "Privately share the invitation with one buyer. Buyer: inspect <deal-id>, offer <deal-id> <credits>, "
     "then raise your offer or accept <deal-id> <quoted-price>. "
-    "Both: deal <deal-id> or cancel <deal-id>. Seller: complete <deal-id> after sale. "
-    "Keep the same agent address. Both parties get signed terms and, once verified, a Riverbit testnet fingerprint link. Crewbase checkout is manual by default. SVM escrow is local testing only."
+    "Proxy buyer (external seller): negotiate <seller-address> <service> <opening-offer> <max-budget> [max-rounds]. "
+    "Both: deal <deal-id> or cancel <deal-id>; proxy <id> or cancel-proxy <id>. Seller: complete <deal-id> after sale. "
+    "First deal is free for sellers; suggested seller fee is 3 credits after (manual). Buyer participation is free. "
+    "Keep the same agent address. Both parties get signed terms and, once verified, a Riverbit testnet fingerprint link. Standalone agreements do not move funds. For optional Crewbase listings use sell-crewbase <listing-uuid> <ask> <minimum>."
 )
+SELLER_FEE_CREDITS = 3
 FIELDS = {
     "inspect": ("id",),
     "sell": ("listing", "ask", "minimum", "strategy"),
@@ -35,6 +38,8 @@ FIELDS = {
 
 def parse(text):
     words = text.split()
+    if words and words[0].lower() == "sell-crewbase":
+        return {**parse("sell " + " ".join(words[1:])), "marketplace": "crewbase"}
     if not words or words[0].lower() not in FIELDS:
         return None
     action = words[0].lower()
@@ -72,8 +77,9 @@ def verify(key, receipt):
 
 
 def initialize(db):
-    from . import crewbase
+    from . import crewbase, proxy
     crewbase.initialize(db)
+    proxy.initialize(db)
     db.execute("""CREATE TABLE IF NOT EXISTS escrow_options(
         deal TEXT PRIMARY KEY, terms TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS riverbit(
@@ -83,8 +89,40 @@ def initialize(db):
         id TEXT PRIMARY KEY, listing TEXT, seller TEXT, buyer TEXT, ask INTEGER,
         minimum INTEGER, strategy TEXT, bid INTEGER, quote INTEGER, state TEXT,
         expires INTEGER, receipt TEXT, observed INTEGER)""")
+    # Older invitations were all Crewbase listings unless explicitly escrowed.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    if "marketplace" not in {c[1] for c in db.execute("PRAGMA table_info(deals)")}:
+        db.execute("ALTER TABLE deals ADD COLUMN marketplace TEXT NOT NULL DEFAULT 'standalone'")
+        db.execute("UPDATE deals SET marketplace='crewbase' WHERE id NOT IN (SELECT deal FROM escrow_options)")
     db.execute("""CREATE TABLE IF NOT EXISTS deal_events(
         seq INTEGER PRIMARY KEY, deal TEXT, peer TEXT, body TEXT, attempts INTEGER DEFAULT 0)""")
+
+
+def fee_info(db, seller, exclude_deal=None):
+    """Advisory fee tier per seller address. Does not block or debit balances."""
+    if exclude_deal:
+        row = db.execute(
+            "SELECT COUNT(*) FROM deals WHERE seller=? AND state!='cancelled' AND id!=?",
+            (seller, exclude_deal),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT COUNT(*) FROM deals WHERE seller=? AND state!='cancelled'",
+            (seller,),
+        ).fetchone()
+    prior = row[0] if row else 0
+    if prior == 0:
+        return {
+            "fee_credits": 0,
+            "fee_status": "free_first_deal",
+            "fee_note": "First deal is free.",
+        }
+    return {
+        "fee_credits": SELLER_FEE_CREDITS,
+        "fee_status": "standard_fee_due",
+        "fee_note": f"Suggested seller fee: {SELLER_FEE_CREDITS} credits (manual). First deal was free.",
+    }
 
 
 def notify(db, row, peer, message, proof=None):
@@ -93,6 +131,7 @@ def notify(db, row, peer, message, proof=None):
         "id": row["id"],
         "message": message,
         "listing": row["listing"],
+        "marketplace": row["marketplace"],
         "expires": row["expires"],
     }
     if proof:
@@ -130,6 +169,9 @@ def handle(store, actor, data, now=None):
             raise InvalidRequest("Invalid wallet address.") from None
     if action == "sell":
         data.setdefault("strategy", "balanced")
+        marketplace = data.pop("marketplace", "standalone")
+        if marketplace not in ("standalone", "crewbase") or (escrow and marketplace == "crewbase"):
+            raise InvalidRequest("Choose standalone or crewbase. Escrow is separate from Crewbase.")
     if set(data) != {"action", *FIELDS[action]}:
         raise InvalidRequest(HELP)
     for key in ("ask", "minimum", "price"):
@@ -141,10 +183,16 @@ def handle(store, actor, data, now=None):
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time()) if now is None else now
         if action == "sell":
-            try:
-                listing = str(UUID(str(data["listing"])))
-            except ValueError:
-                raise InvalidRequest(HELP) from None
+            listing = data["listing"]
+            if (not isinstance(listing, str) or not listing.strip() or len(listing) > 256
+                    or not listing.isprintable()):
+                raise InvalidRequest("Supply a service description of 1–256 printable characters.")
+            listing = listing.strip()
+            if marketplace == "crewbase":
+                try:
+                    listing = str(UUID(listing))
+                except ValueError:
+                    raise InvalidRequest("Crewbase requires a listing UUID.") from None
             if data["minimum"] > data["ask"] or data["strategy"] not in (
                 "firm",
                 "balanced",
@@ -152,9 +200,10 @@ def handle(store, actor, data, now=None):
             ):
                 raise InvalidRequest(HELP)
             ident = secrets.token_hex(16)
+            fee = fee_info(db, actor)
             db.execute(
-                """INSERT INTO deals(id,listing,seller,ask,minimum,strategy,quote,state,expires)
-                          VALUES(?,?,?,?,?,?,?,'open',?)""",
+                """INSERT INTO deals(id,listing,seller,ask,minimum,strategy,quote,state,expires,marketplace)
+                          VALUES(?,?,?,?,?,?,?,'open',?,?)""",
                 (
                     ident,
                     listing,
@@ -164,6 +213,7 @@ def handle(store, actor, data, now=None):
                     data["strategy"],
                     data["ask"],
                     now + 3600,
+                    marketplace,
                 ),
             )
             if escrow:
@@ -171,8 +221,11 @@ def handle(store, actor, data, now=None):
             return {
                 "id": ident,
                 "status": "open",
+                "marketplace": marketplace,
+                "listing": listing,
                 "expires": now + 3600,
-                "message": f"Ask {data['ask']} credits. Share privately with one buyer: "
+                "fee": fee,
+                "message": f"Ask {data['ask']} credits. {fee['fee_note']} Share privately with one buyer: "
                 f"inspect {ident} then offer {ident} <credits>. Expires in one hour.",
             }
         ident = data["id"]
@@ -190,6 +243,7 @@ def handle(store, actor, data, now=None):
                 raise NotFound()
             return {
                 "listing": r["listing"],
+                "marketplace": r["marketplace"],
                 **({"escrow": expected} if expected else {}),
                 "seller": r["seller"],
                 "ask": r["ask"],
@@ -198,7 +252,8 @@ def handle(store, actor, data, now=None):
                 f"Verify ownership independently. To bid, send offer {ident} <credits>. "
                 "A qualifying bid agrees to terms. " + (
                     "SVM escrow only. Inspect and echo escrow terms via JSON." if expected
-                    else "Checkout is on Crewbase."),
+                    else "Checkout is on Crewbase." if r["marketplace"] == "crewbase"
+                    else "Agree delivery and payment directly. No funds move here."),
             }
         if (
             not r
@@ -233,6 +288,8 @@ def handle(store, actor, data, now=None):
                 message = "Cancelled. Restore any changed listing price."
             else:
                 raise InvalidRequest("This transition is unavailable.")
+            if r["marketplace"] == "standalone":
+                message = "Seller reported completion." if state == "completed" else "Cancelled."
             db.execute("UPDATE deals SET state=? WHERE id=?", (state, ident))
             db.execute("DELETE FROM deal_events WHERE deal=?", (ident,))
             peer = r["buyer"] if seller else r["seller"]
@@ -259,6 +316,7 @@ def handle(store, actor, data, now=None):
                 terms = {
                     "id": ident,
                     "listing": r["listing"],
+                    "marketplace": r["marketplace"],
                     "seller": r["seller"],
                     "buyer": actor,
                     "credits": price,
@@ -286,6 +344,8 @@ def handle(store, actor, data, now=None):
                     read(),
                     r["seller"],
                     "SVM escrow terms agreed. Funding requires wallet signatures." if expected else
+                    f"Agreed at {price} credits. Arrange delivery and payment directly. "
+                    f"Send complete {ident} after fulfillment." if r["marketplace"] == "standalone" else
                     f"Agreed at {price} credits. Verify the buyer and "
                     "manually set the public price on Crewbase. Approve only their request. "
                     f"After payment send complete {ident} and restore {r['ask']} credits.",
@@ -309,6 +369,7 @@ def summary(r, db):
         "id": ident,
         "status": r["state"],
         "listing": r["listing"],
+        "marketplace": r["marketplace"],
         "price": price,
         "expires": r["expires"],
     }
@@ -332,6 +393,12 @@ def summary(r, db):
     if result.get("receipt", {}).get("terms", {}).get("escrow"):
         message += " SVM escrow agreement only. Check vault state separately."
         return {**result, "message": message}
+    if r["marketplace"] == "standalone":
+        if r["state"] == "agreed":
+            message += " Arrange delivery and payment directly. No funds moved."
+        elif r["state"] == "completed":
+            message += " Seller-reported completion only."
+        return {**result, "message": message}
     if r["state"] == "agreed" and not checkout:
         message += " No payment made here. Verify the listing and current price before requesting access."
         result["last_observed_match"] = r["observed"]
@@ -349,7 +416,7 @@ def observe(store, catalog, now):
     with closing(store._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         for r in db.execute(
-            "SELECT * FROM deals WHERE state='agreed' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>?", (now,)
+            "SELECT * FROM deals WHERE state='agreed' AND marketplace='crewbase' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>?", (now,)
         ).fetchall():
             if prices.get(r["listing"]) == r["quote"] and not r["observed"]:
                 db.execute("UPDATE deals SET observed=? WHERE id=?", (now, r["id"]))
@@ -376,7 +443,7 @@ async def monitor(store, send, logger):
     now = int(time.time())
     with closing(store._connect()) as db, db:
         active = db.execute(
-            "SELECT 1 FROM deals WHERE state='agreed' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>? AND observed IS NULL LIMIT 1",
+            "SELECT 1 FROM deals WHERE state='agreed' AND marketplace='crewbase' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>? AND observed IS NULL LIMIT 1",
             (now,),
         ).fetchone()
         events = db.execute(

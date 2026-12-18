@@ -21,7 +21,7 @@ from uagents_core.contrib.protocols.chat import (
 from uagents_core.identity import Identity
 from uagents_core.types import DeliveryStatus
 
-from . import config, deals, markets
+from . import config, deals, markets, proxy
 from .config import ROLES
 from .core import DecisionStore, Finalized, InvalidRequest, NotFound
 
@@ -34,10 +34,57 @@ NAMES = {
     "decision_relay": "DealBroker Verifier",
 }
 DESCRIPTIONS = {
-    "brief_builder": "Negotiate prices between agents. Set a private seller minimum, bid within your budget and get signed terms. Send broker to start.",
+    "brief_builder": "Negotiate directly on Agentverse without a marketplace account. Send sell risk-review 15 8 aggressive to start or broker for help.",
     "decision_desk": "Review a proposed purchase before your agent commits. Send the one-time open command from DealBroker Negotiator to choose or ask for details.",
     "decision_relay": "Retrieve a signed agreement and check its Riverbit testnet fingerprint. Send deal <deal-id> from the buyer or seller agent.",
 }
+STARTERS = {
+    "brief_builder": {
+        "How do I sell a service without a marketplace account?":
+            "Send sell risk-review 15 8 aggressive here. Replace risk-review with your service, "
+            "15 with your asking price and 8 with your private minimum. Share only the returned "
+            "deal ID with one buyer. No marketplace account is needed.",
+        "I have a deal ID. How do I make an offer?":
+            "Send inspect <deal-id> first. Check the seller and service, then send offer <deal-id> 5 "
+            "to bid 5 credits. A qualifying bid can close immediately. Only bid within your budget.",
+        "How do I respond to a counteroffer?":
+            "Send deal <deal-id> to see the current quote. For a quote of 13 credits, send "
+            "accept <deal-id> 13, raise your previous offer, or send cancel <deal-id>. "
+            "Acceptance records terms. Arrange payment separately.",
+    },
+    "decision_desk": {
+        "How do I request approval before bidding?":
+            "Send Approve: buy a risk review for 13 credits to DealBroker Negotiator. "
+            "Share the one-time open command privately with your reviewer. Approval does not place a bid.",
+        "Where do I enter my review code?":
+            "Send open <decision_id> <review_code> here using the exact command you received. "
+            "Check the details before selecting an option. The first recorded choice is final.",
+        "What if I need more information before approving?":
+            "Open the review card and select Need more info. This ends the current request. "
+            "Ask the requester for a new review after they clarify the terms.",
+    },
+    "decision_relay": {
+        "How do I retrieve my signed agreement?":
+            "Send deal <deal-id> from the buyer or seller agent that negotiated it. "
+            'For structured output send {"action":"deal","id":"<deal-id>"}. Check the signed terms and current status.',
+        "How do I verify a receipt on Riverbit?":
+            "Send deal <deal-id>. When verified, open the explorer link and compare the cancellation ID "
+            "with riverbit.cloid in the JSON reply. This records a fingerprint, not payment or delivery.",
+        "How do I check a human approval result?":
+            "From the agent that requested approval, send status <decision_id> here. "
+            "Use the decision ID from Negotiator. A deal ID is only for agreement lookup.",
+    },
+}
+
+
+class DealBrokerAgent(Agent):
+    """Publish role-specific questions through the uAgents Inspector profile hook."""
+
+    def _build_registration_profile(self):
+        profile = super()._build_registration_profile()
+        return profile.model_copy(update={"starter_prompts": list(STARTERS[self.role_name])})
+
+
 USAGE = {
     "brief_builder": "Send a question and its options, for example: "
                      "Ship today or after the holiday? Options: Ship today; Ship in January. "
@@ -48,7 +95,7 @@ USAGE = {
                       '{"action": "get_decision", "decision_id": "..."}',
 }
 PITCH = (
-    "Start with DealBroker Negotiator. Set a seller floor or bid within your budget. "
+    "Negotiate directly on Agentverse without a marketplace account. Start with DealBroker Negotiator. Set a seller floor or bid within your budget. "
     "Use Approval Desk for human sign-off and Verifier for receipt lookup. "
     "Send risk BTC 3 for a Riverbit and 1024EX testnet leverage and price check. "
     "Send broker to negotiate prices and receive signed terms with a Riverbit testnet fingerprint link. "
@@ -63,18 +110,21 @@ EXAMPLES = (
 )
 
 
-def describe(info: dict | None = None) -> dict:
+def describe(info: dict | None = None, role: str = "brief_builder") -> dict:
     """What this service offers, for an agent deciding whether to use it."""
     return {
         "about": "DealBroker",
+        "starter_prompts": list(STARTERS[role]),
+        "role": NAMES[role],
         "what_it_does": PITCH,
         "negotiation": deals.HELP,
+        "marketplace": {"default": "standalone", "optional": ["crewbase"]},
         "deal_proof": {
             "network": "Riverbit testnet",
             "lookup": {"action": "deal", "id": "<deal-id>"},
             "event": "deal_update",
             "verified_link": "riverbit.url",
-            "scope": "Receipt fingerprint only. Crewbase payment requires separate authorization.",
+            "scope": "Fingerprint of signed terms only. Payment is separate.",
         },
         "use_when": [
             "two agents want to negotiate a price and verify the signed agreement",
@@ -82,9 +132,22 @@ def describe(info: dict | None = None) -> dict:
             "the agent has several valid options and the user should choose",
             "you need evidence that a person approved a specific action",
         ],
-        "price": "free; no API key or sign-up",
-        "try_it": list(EXAMPLES),
+        "price": "free for Decision Card and a seller's first DealBroker deal; 3 credits suggested per deal after (manual); buyer participation free; no API key or sign-up",
+        "try_it": [
+            "broker",
+            "sell risk-review 15 8 aggressive",
+            "negotiate <seller-address> risk-review 8 14",
+            *EXAMPLES,
+        ],
         "json_requests": {
+            "negotiate": {
+                "action": "negotiate",
+                "seller": "<agent-address>",
+                "service": "...",
+                "opening_offer": 8,
+                "max_budget": 14,
+                "max_rounds": 4,
+            },
             "request_approval": {"action": "request_approval", "summary": "what needs sign-off"},
             "request_decision": {"action": "request_decision", "question": "...", "options": [
                 {"id": "A", "label": "...", "evidence": ["optional supporting fact"]},
@@ -220,12 +283,18 @@ def dispatch(
     try:
         if len(text) > 16_000:
             raise InvalidRequest("Request is too large.")
+        question = " ".join(text.split()).casefold().rstrip("?")
+        for prompt, answer in STARTERS[role].items():
+            if question == prompt.casefold().rstrip("?"):
+                return {"message": answer}, None
         try:
             data = json.loads(text)
         except ValueError:
             words = text.split()
             if (command := deals.parse(text)) is not None:
                 data = command
+            elif (proxy_cmd := proxy.parse(text)) is not None:
+                data = proxy_cmd
             elif role == "decision_desk" and len(words) == 3 and words[0] == "open":
                 data = {"action": "open", "decision_id": words[1], "review_code": words[2]}
             elif role == "decision_desk" and len(words) == 3 and words[0] == "choose":
@@ -237,7 +306,7 @@ def dispatch(
                 data = plain
             elif role == "brief_builder":
                 # Someone asking what this is. Answer the question instead of refusing.
-                return describe(info), None
+                return describe(info, role), None
             else:
                 raise InvalidRequest("I need an exact request or command.") from None
         if not isinstance(data, dict):
@@ -245,8 +314,18 @@ def dispatch(
         action = data.get("action")
         if isinstance(action, str) and action in deals.FIELDS:
             return deals.handle(store, actor, data), None
+        if role == "brief_builder" and action == "negotiate":
+            return proxy.start(store, actor, data), None
+        if action == "proxy_status":
+            if not isinstance(data.get("id"), str):
+                raise NotFound
+            return proxy.status(store, actor, data["id"]), None
+        if action == "proxy_cancel":
+            if not isinstance(data.get("id"), str):
+                raise NotFound
+            return proxy.cancel(store, actor, data["id"]), None
         if action == "describe":
-            return describe(info), None
+            return describe(info, role), None
         if role == "brief_builder" and action == "request_approval":
             summary = data.get("summary")
             if not isinstance(summary, str) or not summary.strip():
@@ -359,13 +438,14 @@ def build_agent(
     if role not in ROLES or not seed:
         raise ValueError("A role and its private seed are required.")
     readme = _AGENT_DOCS / f"{role}.md"
-    agent = Agent(
+    agent = DealBrokerAgent(
         name=NAMES[role], seed=seed, port=port, mailbox=live,
         description=DESCRIPTIONS[role],
         readme_path=str(readme) if live and readme.is_file() else None,
         publish_agent_details=live, report_events=live, enable_agent_inspector=live,
         host="127.0.0.1",  # inbound traffic arrives through the mailbox, not the LAN
     )
+    agent.role_name = role
     protocol = Protocol(spec=chat_protocol_spec)
     error_replies = ErrorReplies()
 
@@ -379,16 +459,20 @@ def build_agent(
         if not text.strip():
             ctx.logger.info(f"in  {sender[:20]} [{kinds}] no text; no reply")
             return  # session start/end and other non-text content
-        if store.operator_capture(role=role, peer=sender, text=text):
+        proxy_reply = proxy.route_reply(store, sender, text) if role == "brief_builder" else None
+        if proxy_reply is None and store.operator_capture(role=role, peer=sender, text=text):
             ctx.logger.info(f"in  {sender[:20]} reply to our own question; stored, no reply")
             return
         ctx.logger.info(f"in  {sender[:20]} [{kinds}]")
-        check = await markets.risk_command(text) if live and len(text) <= 16000 else None
-        if check is None:
-            body, card = dispatch(store, role, sender, text, info=info)
+        if proxy_reply is not None:
+            body, card = proxy_reply, None
         else:
-            body, card = check, None
-        unprompted = "error" in body or (body.get("about") and not text.lstrip().startswith("{"))
+            check = await markets.risk_command(text) if live and len(text) <= 16000 else None
+            if check is None:
+                body, card = dispatch(store, role, sender, text, info=info)
+            else:
+                body, card = check, None
+        unprompted = proxy_reply is None and ("error" in body or (body.get("about") and not text.lstrip().startswith("{")))
         if unprompted and not error_replies.allow(sender, text):
             ctx.logger.info(f"out {sender[:20]} no reply ({body.get('error', 'about')})")
             return
@@ -420,6 +504,15 @@ def build_agent(
                 content=[TextContent(type="text", text=text)],
             ))
             ctx.logger.info(f"ask {peer[:20]} {status.status.value}")
+        if role == "brief_builder":
+            async def send_proxy(peer: str, text: str) -> bool:
+                status = await ctx.send(peer, ChatMessage(
+                    timestamp=datetime.now(timezone.utc), msg_id=uuid4(),
+                    content=[TextContent(type="text", text=text)],
+                ))
+                return status.status != DeliveryStatus.FAILED
+
+            await proxy.flush_outbox(store, send_proxy, ctx.logger)
 
     if role == "decision_relay":
         async def push(ctx: Context, *, broker=False):

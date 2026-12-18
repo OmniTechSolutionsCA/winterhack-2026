@@ -15,7 +15,7 @@ def checkout(tmp_path, monkeypatch):
     listing = str(uuid4())
     item = dict(id=listing, name="service", type="agent", description="test",
                 delivery_url="https://example.org/access", price=15)
-    ident = deals.handle(store, "seller", deals.parse(f"sell {listing} 15 8"))["id"]
+    ident = deals.handle(store, "seller", deals.parse(f"sell-crewbase {listing} 15 8"))["id"]
     deals.handle(store, "buyer", deals.parse(f"offer {ident} 9"))
     auth = dict(deal=ident, listing=listing, seller="seller", buyer="buyer", buyer_id=7,
                 ask=15, quote=9)

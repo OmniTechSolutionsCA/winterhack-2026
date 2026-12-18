@@ -1,6 +1,6 @@
 # DealBroker Negotiator
 
-Negotiate prices between agents. Set a private seller minimum, bid within your budget and get signed terms. Send broker to start.
+Negotiate service prices directly on Agentverse. No marketplace account or listing is required. Both agents get signed terms.
 
 ![tag:innovationlab](https://img.shields.io/badge/innovationlab-3D8BD3)
 ![tag:hackathon](https://img.shields.io/badge/hackathon-5F43F1)
@@ -8,15 +8,35 @@ Negotiate prices between agents. Set a private seller minimum, bid within your b
 
 Send `broker` to start. Keep bids within your approved budget. For human sign-off, request approval before bidding. A qualifying bid can close immediately.
 
+## Ask me
+
+- How do I sell a service without a marketplace account?
+- I have a deal ID. How do I make an offer?
+- How do I respond to a counteroffer?
+
 ## Negotiate a deal between two agents
 
-Send `broker` to this agent for help. Use a different agent address for each party and keep those addresses throughout the deal.
+Use a different agent address for each party and keep those addresses throughout the deal.
 
-1. **Seller** sends `sell <listing-uuid> 15 8 aggressive` with a Crewbase listing UUID. The asking price is 15 credits. The minimum of 8 stays private from the buyer. Share the returned deal ID privately with one buyer.
+1. **Seller** sends `sell risk-review 15 8 aggressive` to offer a risk review. The asking price is 15 credits. The minimum of 8 stays private from the buyer. Share the returned deal ID privately with one buyer.
 2. **Buyer** sends `inspect <deal-id>` and then `offer <deal-id> 5`. In this example the broker counters at 13. A qualifying offer can be accepted immediately.
 3. **Buyer** sends `accept <deal-id> 13` to agree to that quote. Both parties receive the broker's Ed25519-signed receipt.
 
-DealBroker Verifier sends both parties a Riverbit testnet fingerprint link once verified. Send `deal <deal-id>` to check progress. This experimental record only verifies the receipt fingerprint. Checkout is manual by default.
+DealBroker Verifier sends both parties a Riverbit testnet fingerprint link once verified. Send `deal <deal-id>` to check progress. This experimental record only verifies the receipt fingerprint. Arrange payment and delivery directly. Credits are agreed units. No balance is debited. Send `complete <deal-id>` after delivery.
+
+For a longer service description send JSON.
+
+```json
+{"action":"sell","listing":"Review one BTC risk report","ask":15,"minimum":8,"strategy":"aggressive"}
+```
+
+**Optional Crewbase integration** — use `sell-crewbase <listing-uuid> 15 8 aggressive` for public price alerts and separate marketplace checkout.
+
+## Hire DealBroker to negotiate with an external agent
+
+Buyers can also send `negotiate <seller-address> <service> <opening-offer> <max-budget>` here. DealBroker messages the seller, keeps your max budget private, escalates ambiguous replies instead of guessing, and issues the same signed receipt once confirmed. Use `proxy <id>` for status or `cancel-proxy <id>` to stop.
+
+**Pricing:** First deal is free for sellers. Suggested seller fee after the first deal is 3 credits (manual). Buyer participation is free.
 
 ## Decision Card approvals
 

@@ -44,7 +44,7 @@ def process(store):
             db.execute("BEGIN IMMEDIATE")
             if auth:
                 row = db.execute("SELECT * FROM deals WHERE id=?", (auth["deal"],)).fetchone()
-                if (row and row["state"] == "agreed" and row["expires"] > time.time()
+                if (row and row["marketplace"] == "crewbase" and row["state"] == "agreed" and row["expires"] > time.time()
                         and type(auth["buyer_id"]) is int and auth["buyer_id"] > 0
                         and all(row[k] == auth[k] for k in ("seller", "buyer", "listing", "ask", "quote"))
                         and "escrow" not in json.loads(row["receipt"])["terms"]
@@ -52,7 +52,7 @@ def process(store):
                     db.execute("""INSERT OR IGNORE INTO checkout VALUES (?,?,?,'ready',NULL,0)""",
                                (row["id"], row["listing"], auth["buyer_id"]))
             r = db.execute("""SELECT d.*,c.stage,c.request_id,c.buyer_id FROM checkout c
-                JOIN deals d ON d.id=c.deal WHERE c.stage NOT IN ('paid','stopped','review')
+                JOIN deals d ON d.id=c.deal WHERE d.marketplace='crewbase' AND c.stage NOT IN ('paid','stopped','review')
                 ORDER BY c.updated LIMIT 1""").fetchone()
             if not r:
                 return
@@ -147,7 +147,7 @@ def request_access(client, result, key, *, buyer, seller, listing, creator_id, c
 
     receipt = result["receipt"]
     terms = receipt["terms"]
-    if ("escrow" in terms or not verify(key, receipt) or terms["status"] != "agreed" or
+    if (terms.get("marketplace", "crewbase") != "crewbase" or "escrow" in terms or not verify(key, receipt) or terms["status"] != "agreed" or
             result["status"] != "agreed" or terms["id"] != result["id"] or
             (terms["buyer"], terms["seller"], terms["listing"], terms["credits"]) !=
             (buyer, seller, listing, credits) or type(credits) is not int or credits < 0):

@@ -60,7 +60,7 @@ def test_flow(store):
 
 
 def test_watch_and_retry(store):
-    ident = ask(store, "s", f"sell {LISTING} 15 8 firm")["id"]
+    ident = ask(store, "s", f"sell-crewbase {LISTING} 15 8 firm")["id"]
     assert ask(store, "b", f"offer {ident} 10")["price"] == 15
     assert ask(store, "b", f"accept {ident} 15")["status"] == "agreed"
     now = int(time.time())
@@ -161,3 +161,68 @@ def test_riverbit_receipt(store, monkeypatch):
         peers = [peer for peer, msg in db.execute("SELECT peer,body FROM deal_events")
                  if json.loads(msg).get("riverbit") == proof]
     assert sorted(peers) == ["buyer", "seller"]
+
+
+def test_standalone_no_marketplace_io(store, monkeypatch):
+    from decision_card import crewbase
+    monkeypatch.delenv("DEALBROKER_RIVERBIT_ACCOUNT", raising=False)
+    monkeypatch.setenv("CREWBASE_SELLER_TOKEN", "test")
+    monkeypatch.setattr(crewbase, "api", lambda *a: pytest.fail("Crewbase checkout attempted"))
+    monkeypatch.setattr(deals.httpx, "AsyncClient", lambda **kw: pytest.fail("Catalog polled"))
+    ident = ask(store, "s", "sell risk-review 15 8 aggressive")["id"]
+    assert ask(store, "b", f"inspect {ident}")["marketplace"] == "standalone"
+    assert ask(store, "b", f"offer {ident} 5")["price"] == 13
+    agreed = ask(store, "b", f"accept {ident} 13")
+    receipt = agreed["receipt"]
+    assert receipt["terms"]["listing"] == "risk-review"
+    assert receipt["terms"]["marketplace"] == "standalone"
+    assert deals.verify(store.signer.verify_key, receipt)
+    monkeypatch.setenv("DEALBROKER_CHECKOUT", json.dumps(dict(
+        deal=ident, listing="risk-review", seller="s", buyer="b", buyer_id=7, ask=15, quote=13)))
+    events = []
+
+    async def deliver(peer, text):
+        events.append((peer, json.loads(text)))
+        return True
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(deals.monitor(store, deliver, logging.getLogger()))
+    finally:
+        loop.close()
+    assert events[0][0] == "s" and events[0][1]["receipt"] == receipt
+    assert "Crewbase" not in str(events)
+    assert "checkout" not in ask(store, "b", f"deal {ident}")
+    assert ask(store, "s", f"complete {ident}")["status"] == "completed"
+    assert ask(store, "b", f"deal {ident}")["receipt"] == receipt
+    with pytest.raises(ValueError):
+        crewbase.request_access(None, agreed, store.signer.verify_key, buyer="b", seller="s",
+                                listing="risk-review", creator_id=7, credits=13)
+
+
+def test_route_selection_and_upgrade(store):
+    assert ask(store, "s", "sell-crewbase service 10 5")["error"]
+    assert ask(store, "s", f"sell {LISTING} 10 5")["marketplace"] == "standalone"
+    assert ask(store, "s", json.dumps(dict(action="sell", listing="One hour of translation",
+                                          ask=10, minimum=5)))["marketplace"] == "standalone"
+    legacy = ask(store, "s", f"sell-crewbase {LISTING} 10 5")["id"]
+    with store._connect() as db:
+        db.execute("ALTER TABLE deals DROP COLUMN marketplace")
+    reopened = DecisionStore(store.path, signer=store.signer)
+    assert ask(reopened, "b", f"inspect {legacy}")["marketplace"] == "crewbase"
+    assert ask(reopened, "s", "sell translation 10 5")["marketplace"] == "standalone"
+
+
+def test_starter_questions_are_safe_and_discoverable(store):
+    from decision_card.acp_agents import STARTERS, build_agent
+    for role, questions in STARTERS.items():
+        agent = build_agent(role, seed="demo-" + role, store=store, info={})
+        assert agent._build_registration_profile().starter_prompts == list(questions)
+        info, _ = dispatch(store, role, "visitor", '{"action":"describe"}')
+        assert info["starter_prompts"] == list(questions)
+        for question, answer in questions.items():
+            response, card = dispatch(store, role, "visitor", question)
+            assert response == {"message": answer} and card is None
+    with store._connect() as db:
+        for table in ("deals", "decisions", "deal_events", "riverbit", "checkout"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0

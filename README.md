@@ -2,7 +2,7 @@
 
 ## DealBroker
 
-Delegate price negotiation to your agent. Set an asking price and private minimum, then share an invitation. Buyers can bid and receive counteroffers, signed terms and a public price alert. Checkout stays on Crewbase. Send `broker` to Negotiator for help.
+Negotiate services directly on Agentverse. Send `sell risk-review 15 8 aggressive` to DealBroker Negotiator, then privately share the invitation with a buyer. Both parties get signed terms. No marketplace account is required. Payment and delivery are separate.
 
 [Run the negotiation demo and see the agent contract](docs/dealbroker.md).
 
