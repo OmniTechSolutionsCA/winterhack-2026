@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .receipt_demo import issue_receipt
 
 _NEED_INFO = "need_more_info"
+_MAX_PUSH_ATTEMPTS = 5
+ANY_REVIEWER = "*"  # no address named: whoever presents the one-time code is bound
 
 
 class InvalidRequest(Exception):
@@ -76,9 +78,18 @@ class DecisionStore:
                     review_code_digest TEXT,
                     brief TEXT NOT NULL,
                     expires_at INTEGER NOT NULL,
-                    choice TEXT
+                    choice TEXT,
+                    pushed INTEGER NOT NULL DEFAULT 0,
+                    push_attempts INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            # Databases created before result push lack the two delivery columns.
+            have = {r["name"] for r in db.execute("PRAGMA table_info(decisions)")}
+            for column in ("pushed", "push_attempts"):
+                if column not in have:
+                    db.execute(
+                        f"ALTER TABLE decisions ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                    )
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
@@ -94,8 +105,12 @@ class DecisionStore:
             raise NotFound
         return row
 
-    def request(self, *, caller: str, intended_reviewer: str, payload: dict[str, Any]) -> Created:
+    def request(
+        self, *, caller: str, intended_reviewer: str | None, payload: dict[str, Any],
+    ) -> Created:
         _actor(caller)
+        if intended_reviewer is None:
+            intended_reviewer = ANY_REVIEWER
         _actor(intended_reviewer)
         try:
             brief = Brief.model_validate(payload)
@@ -129,7 +144,8 @@ class DecisionStore:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self._row(db, decision_id)
-            if row["intended_reviewer"] != actor or row["expires_at"] <= time.time():
+            if (row["intended_reviewer"] not in (ANY_REVIEWER, actor)
+                    or row["expires_at"] <= time.time()):
                 raise NotFound
             if row["reviewer"] == actor:
                 return json.loads(row["brief"])
@@ -168,6 +184,30 @@ class DecisionStore:
             row = self._row(db, decision_id)
         if row["caller"] != caller:
             raise NotFound
+        return self._result(row)
+
+    def pending_pushes(self, limit: int = 20) -> list[tuple[str, dict[str, Any]]]:
+        """Recorded outcomes not yet delivered, as (caller, result) pairs."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT * FROM decisions
+                    WHERE choice IS NOT NULL AND pushed = 0 AND push_attempts < ?
+                    ORDER BY rowid LIMIT ?""",
+                (_MAX_PUSH_ATTEMPTS, limit),
+            ).fetchall()
+        return [(row["caller"], self._result(row)) for row in rows]
+
+    def record_push(self, decision_id: str, *, delivered: bool) -> None:
+        """Count an attempt. Undelivered results stay available through result()."""
+        with closing(self._connect()) as db, db:
+            db.execute(
+                """UPDATE decisions SET push_attempts = push_attempts + 1, pushed = ?
+                    WHERE decision_id = ? AND pushed = 0""",
+                (int(delivered), decision_id),
+            )
+
+    def _result(self, row: sqlite3.Row) -> dict[str, Any]:
+        decision_id, caller = row["decision_id"], row["caller"]
         result: dict[str, Any] = {"decision_id": decision_id}
         if not row["choice"]:
             return {**result, "status": "expired" if row["expires_at"] <= time.time()

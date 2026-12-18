@@ -13,3 +13,5 @@ dist/
 *.egg-info/
 *.pem
 *.key
+.data/
+*.sqlite3

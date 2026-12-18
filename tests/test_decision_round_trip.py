@@ -1,9 +1,10 @@
+import asyncio
 import json
 from dataclasses import fields
 
 from nacl.signing import SigningKey
 
-from decision_card.acp_agents import ROLES, build_agent, dispatch
+from decision_card.acp_agents import ROLES, build_agent, dispatch, push_results
 from decision_card.core import DecisionStore
 from decision_card.local_round_trip import run_demo
 from decision_card.receipt_demo import Receipt, verify_receipt
@@ -68,3 +69,157 @@ def test_all_three_agents_construct_without_a_network_call(tmp_path):
     store = DecisionStore(tmp_path / "db")
     agents = [build_agent(role, seed=f"test seed {role} only", store=store) for role in ROLES]
     assert len({a.address for a in agents}) == 3
+
+
+def run(coro):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def chosen(store, option="B"):
+    req, _ = dispatch_json(store, "brief_builder", "caller", **payload())
+    d = req["decision_id"]
+    dispatch(store, "decision_desk", "reviewer", f"open {d} {req['review_code']}")
+    dispatch(store, "decision_desk", "reviewer", f"choose {d} {option}")
+    return d
+
+
+def collector(outcomes):
+    sent = []
+
+    async def send(caller, text):
+        sent.append((caller, json.loads(text)))
+        outcome = outcomes.pop(0) if outcomes else True
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return sent, send
+
+
+def test_result_is_pushed_once_to_the_caller_only(tmp_path):
+    store = DecisionStore(tmp_path / "db", signer=SigningKey.generate())
+    dispatch_json(store, "brief_builder", "other-caller", **payload())  # still pending
+    d = chosen(store)
+    sent, send = collector([])
+    assert run(push_results(store, send)) == 1
+    assert run(push_results(store, send)) == 0
+    [(caller, body)] = sent
+    assert caller == "caller"
+    assert body["event"] == "decision_result" and body["decision_id"] == d
+    assert body["status"] == "selected" and body["selected_option"] == "B"
+    assert body["receipt"]["audience"] == "caller"
+
+
+def test_need_more_info_is_pushed(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    chosen(store, "need_more_info")
+    sent, send = collector([])
+    run(push_results(store, send))
+    assert sent[0][1]["status"] == "need_more_info"
+
+
+def test_failed_push_retries_then_gives_up_and_poll_still_works(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    d = chosen(store)
+    sent, send = collector([False, RuntimeError("unreachable")] + [False] * 10)
+    for _ in range(8):
+        run(push_results(store, send))
+    assert len(sent) == 5
+    assert dispatch_json(store, "decision_relay", "caller", action="get_decision",
+                         decision_id=d)[0]["selected_option"] == "B"
+
+
+def test_store_from_before_push_gains_delivery_columns(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "db")
+    db.execute("""CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, caller TEXT NOT NULL,
+        intended_reviewer TEXT NOT NULL, reviewer TEXT, review_code_digest TEXT,
+        brief TEXT NOT NULL, expires_at INTEGER NOT NULL, choice TEXT)""")
+    db.commit()
+    db.close()
+    store = DecisionStore(tmp_path / "db")
+    chosen(store)
+    assert len(store.pending_pushes()) == 1
+
+
+def test_without_a_named_reviewer_the_code_holder_is_bound(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    data = {k: v for k, v in payload().items() if k != "reviewer_address"}
+    req, _ = dispatch_json(store, "brief_builder", "caller", **data)
+    d = req["decision_id"]
+    assert req["review_command"] == f"open {d} {req['review_code']}"
+    assert dispatch(store, "decision_desk", "anyone", f"open {d} wrong")[0] == {"error": "not_found"}
+    assert dispatch(store, "decision_desk", "first", req["review_command"])[0]["question"]
+    # The code is spent: a second holder cannot open or choose.
+    assert dispatch(store, "decision_desk", "second", req["review_command"])[0] == {"error": "not_found"}
+    assert dispatch(store, "decision_desk", "second", f"choose {d} A")[0] == {"error": "not_found"}
+    assert dispatch(store, "decision_desk", "first", f"choose {d} A")[0] == {"status": "recorded"}
+
+
+def test_reusable_route_takes_an_unrelated_question(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    req, _ = dispatch_json(
+        store, "brief_builder", "release-bot", action="request_decision",
+        question="Ship the release today or after the holiday?",
+        options=[{"id": "today", "label": "Ship today", "evidence": ["All checks green"]},
+                 {"id": "later", "label": "Ship in January"},
+                 {"id": "split", "label": "Ship the fix only"}],
+    )
+    d = req["decision_id"]
+    _, card = dispatch(store, "decision_desk", "lead", req["review_command"])
+    labels = [c["label"] for c in json.loads(card["card_payload"])["root"]["children"]
+              if c["type"] == "button"]
+    assert labels == ["Select today", "Select later", "Select split", "Need more info"]
+    dispatch(store, "decision_desk", "lead", f"choose {d} split")
+    assert dispatch_json(store, "decision_relay", "release-bot", action="get_decision",
+                         decision_id=d)[0]["selected_option"] == "split"
+
+
+def test_new_request_reply_tells_the_caller_where_to_go(tmp_path):
+    from decision_card.acp_agents import addresses, public_info
+    seeds = {role: f"test seed {role} only" for role in ROLES}
+    key = SigningKey.generate()
+    info = public_info(seeds, key)
+    assert info["desk_address"] == addresses(seeds)["decision_desk"]
+    assert info["receipt_verify_key_hex"] == key.verify_key.encode().hex()
+    store = DecisionStore(tmp_path / "db")
+    req, _ = dispatch(store, "brief_builder", "caller", json.dumps(payload()), info=info)
+    assert req["relay_address"] == addresses(seeds)["decision_relay"]
+
+
+def test_error_replies_cannot_sustain_a_loop():
+    from decision_card.acp_agents import ErrorReplies
+    replies = ErrorReplies(limit=3, window_seconds=60)
+    # Another agent's JSON reply or a pushed result is never answered.
+    assert not replies.allow("peer", '{"error": "invalid_request"}')
+    assert not replies.allow("peer", '{"event": "decision_result", "status": "selected"}')
+    # A person typing prose gets usage help, a bounded number of times.
+    assert [replies.allow("peer", "hello?", now=t) for t in (0, 1, 2, 3)] == [True, True, True, False]
+    assert replies.allow("peer", "hello?", now=100)
+    assert replies.allow("someone-else", '{"action": "nope"}', now=3)
+
+
+def test_invalid_request_includes_usage(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    body, _ = dispatch(store, "decision_desk", "person", "what is this?")
+    assert body["error"] == "invalid_request" and "open <decision_id>" in body["usage"]
+
+
+def test_env_file_is_created_once_and_loaded(tmp_path, monkeypatch):
+    from decision_card import config
+    env = tmp_path / ".env"
+    assert config.init_env(env) and not config.init_env(env)
+    first = env.read_text()
+    assert env.stat().st_mode & 0o077 == 0
+    for role in ROLES:
+        monkeypatch.delenv(config.seed_var(role), raising=False)
+    monkeypatch.setenv(config.seed_var("brief_builder"), "already set")
+    config.load_env(env)
+    import os
+    assert os.environ[config.seed_var("brief_builder")] == "already set"
+    assert len(os.environ[config.seed_var("decision_desk")]) == 64
+    assert len(set(config.seeds().values())) == 3 and env.read_text() == first
