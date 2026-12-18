@@ -2,6 +2,12 @@
 
 **Active entry spec.** Decision Card gives a requesting agent a structured human choice without requiring each team to build a review screen or copy the answer back. Vendor quotes are the demo, not the public interface. The private Python starter is in place; this document does not imply the agents, integrations, or prize eligibility have been verified.
 
+## Current build: local round trip
+
+Run `.\.venv\Scripts\python.exe -m src.decision_card.local_round_trip` in Windows PowerShell or `.venv/bin/python -m src.decision_card.local_round_trip` on macOS/Linux. The local simulation uses the same role dispatchers as the ACP adapters and an isolated temporary SQLite database. It shows Caller A retrieving B, Caller B denied for A's decision but able to poll its own, and a signed receipt returned. Tests also cover reviewer pairing and repeat clicks. No network access, live account, provider call or service key is required for this simulation.
+
+The ACP adapters define three separately addressable uAgents and a native custom card. The local implementation binds a decision to a caller address and an intended reviewer address; the first open requires a privately handed-off, expiring one-time review code as well as that reviewer's transport identity. Keep all roles on one trusted host with a shared private SQLite file. This binding must still be checked against real ASI:One sender behavior before public use; no live profile, deployment, receipt issuance, sponsor integration, or marketplace acquisition is configured. For the first real demo, use direct ASI:One @mention so the card supplies exact selection JSON; planner-generated prose does not finalize anything. The explicit `choose <decision_id> <option_id>` command is a same-bound-reviewer fallback.
+
 ## Two routes, one decision workflow
 
 - **Demo route:** In ASI:One, choose a clearly labeled sample with two synthetic vendor quotes. A sample caller submits the same decision request as a peer. The judge reviews a card and sees the actual result that returns to the sample caller. The competition run must demonstrate real marketplace calls. Fixture mode is for rehearsal or a labeled fallback and does not prove a live call or acquisition.

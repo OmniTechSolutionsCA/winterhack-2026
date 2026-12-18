@@ -1,0 +1,193 @@
+"""Private Decision Card state. Actor IDs come from the transport, not JSON."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from nacl.signing import SigningKey
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .receipt_demo import issue_receipt
+
+_NEED_INFO = "need_more_info"
+
+
+class InvalidRequest(Exception):
+    pass
+
+
+class NotFound(Exception):
+    """Missing or inaccessible. Do not disclose which."""
+
+
+class Finalized(Exception):
+    pass
+
+
+class Option(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    label: str = Field(min_length=1, max_length=100)
+    evidence: list[str] = Field(default_factory=list, max_length=5)
+
+
+class Brief(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    question: str = Field(min_length=1, max_length=300)
+    options: list[Option] = Field(min_length=2, max_length=5)
+
+
+@dataclass(frozen=True)
+class Created:
+    decision_id: str
+    review_code: str
+
+
+def _token_digest(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _actor(actor: str) -> None:
+    if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+        raise InvalidRequest("Missing verified transport actor.")
+
+
+class DecisionStore:
+    """Use one SQLite file for all three roles on one trusted host."""
+
+    def __init__(self, path: str | Path, *, signer: SigningKey | None = None):
+        self.path = Path(path)
+        self.signer = signer
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS decisions (
+                    decision_id TEXT PRIMARY KEY,
+                    caller TEXT NOT NULL,
+                    intended_reviewer TEXT NOT NULL,
+                    reviewer TEXT,
+                    review_code_digest TEXT,
+                    brief TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    choice TEXT
+                )
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @staticmethod
+    def _row(db: sqlite3.Connection, decision_id: str) -> sqlite3.Row:
+        row = db.execute(
+            "SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFound
+        return row
+
+    def request(self, *, caller: str, intended_reviewer: str, payload: dict[str, Any]) -> Created:
+        _actor(caller)
+        _actor(intended_reviewer)
+        try:
+            brief = Brief.model_validate(payload)
+        except ValidationError as exc:
+            raise InvalidRequest("Expected a question and 2-5 labeled options.") from exc
+        ids = {o.id for o in brief.options}
+        if len(ids) != len(brief.options) or _NEED_INFO in ids:
+            raise InvalidRequest("Option IDs must be unique and cannot be need_more_info.")
+        if any(len(e) > 400 for o in brief.options for e in o.evidence):
+            raise InvalidRequest("Keep evidence to 400 characters per item.")
+        code = secrets.token_urlsafe(24)
+        decision_id = secrets.token_hex(12)
+        frozen = {
+            "question": brief.question,
+            "options": {
+                o.id: {"label": o.label, "evidence": o.evidence} for o in brief.options
+            },
+        }
+        with closing(self._connect()) as db, db:
+            db.execute(
+                """INSERT INTO decisions
+                    (decision_id, caller, intended_reviewer, review_code_digest, brief, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                (decision_id, caller, intended_reviewer, _token_digest(code), json.dumps(frozen),
+                 int(time.time()) + 3600),
+            )
+        return Created(decision_id, code)
+
+    def open_review(self, *, actor: str, decision_id: str, code: str) -> dict:
+        _actor(actor)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._row(db, decision_id)
+            if row["intended_reviewer"] != actor or row["expires_at"] <= time.time():
+                raise NotFound
+            if row["reviewer"] == actor:
+                return json.loads(row["brief"])
+            if row["reviewer"] or not row["review_code_digest"] or not hmac.compare_digest(
+                row["review_code_digest"], _token_digest(code)
+            ):
+                raise NotFound
+            db.execute(
+                "UPDATE decisions SET reviewer = ?, review_code_digest = NULL WHERE decision_id = ?",
+                (actor, decision_id),
+            )
+            return json.loads(row["brief"])
+
+    def choose(self, *, reviewer: str, decision_id: str, option_id: str) -> str:
+        _actor(reviewer)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._row(db, decision_id)
+            if row["reviewer"] != reviewer or row["expires_at"] <= time.time():
+                raise NotFound
+            if row["choice"]:
+                if row["choice"] == option_id:
+                    return "already_recorded"
+                raise Finalized
+            if option_id != _NEED_INFO and option_id not in json.loads(row["brief"])["options"]:
+                raise InvalidRequest("Choose an option from the reviewed brief.")
+            db.execute(
+                "UPDATE decisions SET choice = ? WHERE decision_id = ?",
+                (option_id, decision_id),
+            )
+            return "recorded"
+
+    def result(self, *, caller: str, decision_id: str) -> dict[str, Any]:
+        _actor(caller)
+        with closing(self._connect()) as db:
+            row = self._row(db, decision_id)
+        if row["caller"] != caller:
+            raise NotFound
+        result: dict[str, Any] = {"decision_id": decision_id}
+        if not row["choice"]:
+            return {**result, "status": "expired" if row["expires_at"] <= time.time()
+                    else "pending"}
+        if row["choice"] == _NEED_INFO:
+            return {**result, "status": "need_more_info"}
+        result.update(status="selected", selected_option=row["choice"])
+        if self.signer is not None:
+            brief = json.loads(row["brief"])
+            receipt = issue_receipt(
+                self.signer, decision_id=decision_id, audience=caller,
+                selected_option=row["choice"], brief=brief,
+            )
+            result["brief"] = brief
+            result["receipt"] = {
+                "schema": "decision-card/receipt/v1",
+                "decision_id": receipt.decision_id,
+                "audience": receipt.audience,
+                "selected_option": receipt.selected_option,
+                "brief_sha256": receipt.brief_sha256,
+                "signature_hex": receipt.signature.hex(),
+            }
+        return result
