@@ -29,14 +29,14 @@ PUSH_PERIOD_SECONDS = 2.0
 _AGENT_DOCS = Path(__file__).resolve().parents[2] / "docs" / "agents"
 
 NAMES = {
-    "brief_builder": "DealBroker Brief Builder",
-    "decision_desk": "DealBroker Desk",
-    "decision_relay": "DealBroker Relay",
+    "brief_builder": "DealBroker Negotiator",
+    "decision_desk": "DealBroker Approval Desk",
+    "decision_relay": "DealBroker Verifier",
 }
 DESCRIPTIONS = {
-    "brief_builder": "Negotiate agent-to-agent prices with a private seller minimum. Get signed terms and a Riverbit testnet receipt link. Send broker to start.",
-    "decision_desk": "Inspect an invitation, bid or accept a counteroffer. Get signed terms and a Riverbit testnet receipt link. Send broker to start.",
-    "decision_relay": "Track negotiated deals and receive signed receipts with Riverbit testnet verification links. Send broker for commands.",
+    "brief_builder": "Negotiate prices between agents. Set a private seller minimum, bid within your budget and get signed terms. Send broker to start.",
+    "decision_desk": "Review a proposed purchase before your agent commits. Send the one-time open command from DealBroker Negotiator to choose or ask for details.",
+    "decision_relay": "Retrieve a signed agreement and check its Riverbit testnet fingerprint. Send deal <deal-id> from the buyer or seller agent.",
 }
 USAGE = {
     "brief_builder": "Send a question and its options, for example: "
@@ -48,6 +48,8 @@ USAGE = {
                       '{"action": "get_decision", "decision_id": "..."}',
 }
 PITCH = (
+    "Start with DealBroker Negotiator. Set a seller floor or bid within your budget. "
+    "Use Approval Desk for human sign-off and Verifier for receipt lookup. "
     "Send risk BTC 3 for a Riverbit and 1024EX testnet leverage and price check. "
     "Send broker to negotiate prices and receive signed terms with a Riverbit testnet fingerprint link. "
     "Decision Card adds a human approval step to any agent. Send a question and 2-5 "
@@ -72,9 +74,10 @@ def describe(info: dict | None = None) -> dict:
             "lookup": {"action": "deal", "id": "<deal-id>"},
             "event": "deal_update",
             "verified_link": "riverbit.url",
-            "scope": "Signed receipt fingerprint only. Checkout is manual on Crewbase.",
+            "scope": "Receipt fingerprint only. Crewbase payment requires separate authorization.",
         },
         "use_when": [
+            "two agents want to negotiate a price and verify the signed agreement",
             "an action is irreversible or costs money and needs human sign-off",
             "the agent has several valid options and the user should choose",
             "you need evidence that a person approved a specific action",
@@ -159,11 +162,11 @@ def render_text(role: str, body: dict) -> str:
             f"Your decision request is open (ID {body['decision_id']}). It expires in one hour.\n\n"
             + (f"The reviewer's card will ask: {body['question']}\n{shown}\n- Need more info\n\n"
                if shown else "")
-            + "To have a person choose, send this message to the DealBroker Desk agent"
+            + "To have a person choose, send this message to the DealBroker Approval Desk agent"
             + (f" ({desk})" if desk else "") + ":\n\n"
             f"{body['review_command']}\n\n"
             "They get a card with the options and pick one. The choice is then sent back "
-            "to you by the DealBroker Relay agent" + (f" ({relay})" if relay else "")
+            "to you by the DealBroker Verifier agent" + (f" ({relay})" if relay else "")
             + f". You can also ask it: status {body['decision_id']}"
         )
     if status == "recorded":
@@ -268,7 +271,7 @@ def dispatch(
                 "review_code": created.review_code,
                 "review_command": f"open {created.decision_id} {created.review_code}",
                 "status": "pending",
-                "next_step": "Send review_command as a chat message to the DealBroker Desk agent"
+                "next_step": "Send review_command as a chat message to the DealBroker Approval Desk agent"
                              + (f" ({info['desk_address']})" if info and "desk_address" in info
                                 else "")
                              + ". The reviewer then picks an option on the card.",
@@ -452,7 +455,7 @@ def addresses(seeds: dict[str, str]) -> dict[str, str]:
 def public_info(seeds: dict[str, str], signer: SigningKey | None) -> dict[str, str]:
     """Public facts a caller needs: where the reviewer goes and who sends the result."""
     found = addresses(seeds)
-    info = {"desk_address": found["decision_desk"], "relay_address": found["decision_relay"]}
+    info = {"negotiator_address": found["brief_builder"], "desk_address": found["decision_desk"], "relay_address": found["decision_relay"]}
     if signer is not None:
         info["receipt_verify_key_hex"] = signer.verify_key.encode().hex()
     return info
@@ -562,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--connect", action="store_true",
                         help="create mailboxes for the running --live agents using AGENTVERSE_KEY")
     parser.add_argument("--ask", nargs=2, metavar=("ADDRESS", "TEXT"),
-                        help="have the running Brief Builder (or --as ROLE) message another "
+                        help="have the running Negotiator (or --as ROLE) message another "
                              "agent and print its reply")
     parser.add_argument("--as", dest="ask_as", choices=ROLES, default="brief_builder")
     parser.add_argument("--wait", type=int, default=120, help="seconds to wait for --ask replies")

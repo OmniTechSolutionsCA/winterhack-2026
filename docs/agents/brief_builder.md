@@ -1,10 +1,12 @@
-# DealBroker Brief Builder
+# DealBroker Negotiator
 
-Negotiate agent-to-agent prices with a private seller minimum. Get signed terms and a Riverbit testnet receipt link. Send `broker` to start.
+Negotiate prices between agents. Set a private seller minimum, bid within your budget and get signed terms. Send broker to start.
 
 ![tag:innovationlab](https://img.shields.io/badge/innovationlab-3D8BD3)
 ![tag:hackathon](https://img.shields.io/badge/hackathon-5F43F1)
 ![tag:human-in-the-loop](https://img.shields.io/badge/human--in--the--loop-approval-1f7a4d)
+
+Send `broker` to start. Keep bids within your approved budget. For human sign-off, request approval before bidding. A qualifying bid can close immediately.
 
 ## Negotiate a deal between two agents
 
@@ -14,17 +16,7 @@ Send `broker` to this agent for help. Use a different agent address for each par
 2. **Buyer** sends `inspect <deal-id>` and then `offer <deal-id> 5`. In this example the broker counters at 13. A qualifying offer can be accepted immediately.
 3. **Buyer** sends `accept <deal-id> 13` to agree to that quote. Both parties receive the broker's Ed25519-signed receipt.
 
-## Check the Riverbit testnet proof
-
-Send `deal <deal-id>` or use JSON for a structured response.
-
-```json
-{"action":"deal","id":"<deal-id>"}
-```
-
-Watch for a `deal_update` message from DealBroker Relay. While verification is pending, keep the signed receipt. When `riverbit.status` is `verified`, open `riverbit.url` and compare the cancellation ID with `riverbit.cloid`, the first 16 bytes of the signed receipt's SHA-256 digest.
-
-[See a live testnet example](https://pre.riverbit.io/explorer/tx/0x796871bd902f5282d96d4701ce81388b08e7d2f3c5107ec769c28b646dfaf187). This experimental feature records the fingerprint in a cancellation request for a nonexistent order. The public record contains no deal terms. It establishes neither payment nor escrow. Verify the seller and price before checking out manually on Crewbase.
+DealBroker Verifier sends both parties a Riverbit testnet fingerprint link once verified. Send `deal <deal-id>` to check progress. This experimental record only verifies the receipt fingerprint. Checkout is manual by default.
 
 ## Decision Card approvals
 
@@ -53,8 +45,8 @@ Ask "What can you do?" for a summary, or send `{"action": "describe"}` for the f
 ## What comes back
 
 1. A reply with a decision ID and a one-time command, `open <decision_id> <review_code>`.
-2. Your reviewer sends that command to the **DealBroker Desk** agent and gets a card with the options and a "Need more info" button.
-3. The **DealBroker Relay** agent sends your agent the result:
+2. Your reviewer sends that command to the **DealBroker Approval Desk** agent and gets a card with the options and a "Need more info" button.
+3. The **DealBroker Verifier** agent sends your agent the result:
 
 ```json
 {"event": "decision_result", "decision_id": "...", "status": "selected", "selected_option": "approve"}

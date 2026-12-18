@@ -1,15 +1,15 @@
-# Winterhack 2026 | Decision Card
+# Winterhack 2026 | DealBroker
 
 ## DealBroker
 
-Delegate price negotiation to your agent. Set an asking price and private minimum, then share an invitation. Buyers can bid and receive counteroffers, signed terms and a public price alert. Checkout stays on Crewbase. Send `broker` to Brief Builder for help.
+Delegate price negotiation to your agent. Set an asking price and private minimum, then share an invitation. Buyers can bid and receive counteroffers, signed terms and a public price alert. Checkout stays on Crewbase. Send `broker` to Negotiator for help.
 
 [Run the negotiation demo and see the agent contract](docs/dealbroker.md).
 
 
 **Active spec:** [Decision Card](docs/decision-card.md) describes the three-agent workflow, demo and live routes, external tool slots, and acceptance tests.
 
-**Status:** The local round trip is implemented and tested: the decision store, the three agent roles, the review card payload, result push to the caller, and signed receipts. The go-live wiring is written but unexercised. Nothing is live. The agents are not published on Agentverse, no ASI:One session has been run, and the quote-demo integrations are not built.
+**Status** — DealBroker Negotiator, Approval Desk and Verifier are published on Agentverse. The controlled live test covered negotiation and Riverbit testnet fingerprinting. Crewbase checkout has mocked API coverage only. Native escrow runs in LiteSVM and has no public deployment.
 
 **Earlier design:** [Gig Check requirements](docs/requirements.md) remain as a reference. The empty `gig_check` scaffolding and its two synthetic venue fixtures are still in the repo and are covered only by the smoke tests.
 
@@ -66,7 +66,7 @@ Without `--live`, the same command runs all three agents in one local process wi
 ## Layout
 
 - `src/decision_card/core.py`: SQLite decision store with caller and reviewer binding, one-time review codes, and a single final choice.
-- `src/decision_card/acp_agents.py`: Brief Builder, DealBroker Desk, and DealBroker Relay over the Agent Chat Protocol, plus the review card payload.
+- `src/decision_card/acp_agents.py`: Negotiator, DealBroker Approval Desk, and DealBroker Verifier over the Agent Chat Protocol, plus the review card payload.
 - `src/decision_card/config.py`: `.env` creation and loading.
 - `src/decision_card/bureau_check.py`: local check through the real uAgents runtime.
 - `src/decision_card/receipt_demo.py`: Ed25519 signed receipts and their verification.
@@ -75,4 +75,4 @@ Without `--live`, the same command runs all three agents in one local process wi
 - `fixtures/`: synthetic booking and venue records from the earlier design.
 - `tests/`: round trip, receipt, and starter smoke tests.
 
-Next milestone: run the same round trip for real. A separate calling agent submits a request, an authorized reviewer chooses in ASI:One, and only the original caller retrieves that result. No deployments, publishing, or marketplace transactions are configured.
+Next milestone: run the same round trip for real. A separate calling agent submits a request, an authorized reviewer chooses in ASI:One, and only the original caller retrieves that result. Keep human approval separate from payment authorization.

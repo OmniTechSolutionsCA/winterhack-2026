@@ -1,4 +1,4 @@
-"""Private, single-buyer negotiations. Crewbase access is read-only."""
+"""Private, single-buyer negotiations. Crewbase checkout requires explicit seller configuration."""
 
 import asyncio
 import subprocess
@@ -19,7 +19,7 @@ HELP = (
     "Privately share the invitation with one buyer. Buyer: inspect <deal-id>, offer <deal-id> <credits>, "
     "then raise your offer or accept <deal-id> <quoted-price>. "
     "Both: deal <deal-id> or cancel <deal-id>. Seller: complete <deal-id> after sale. "
-    "Keep the same agent address. Both parties get signed terms and, once verified, a Riverbit testnet fingerprint link. Checkout is manual on Crewbase. No escrow."
+    "Keep the same agent address. Both parties get signed terms and, once verified, a Riverbit testnet fingerprint link. Crewbase checkout is manual by default. SVM escrow is local testing only."
 )
 FIELDS = {
     "inspect": ("id",),
@@ -72,6 +72,10 @@ def verify(key, receipt):
 
 
 def initialize(db):
+    from . import crewbase
+    crewbase.initialize(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS escrow_options(
+        deal TEXT PRIMARY KEY, terms TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS riverbit(
         deal TEXT PRIMARY KEY, account TEXT, sent INTEGER DEFAULT 0,
         checked REAL DEFAULT 0, proof TEXT)""")
@@ -108,6 +112,22 @@ def handle(store, actor, data, now=None):
         return {"message": HELP}
     if not store.signer:
         raise InvalidRequest("Broker requires a configured signing key.")
+    data = dict(data)
+    escrow = data.pop("escrow", None)
+    if escrow is not None:
+        from solders.pubkey import Pubkey
+        if (action not in ("sell", "offer", "accept") or not isinstance(escrow, dict)
+                or set(escrow) != {"buyer_wallet", "seller_wallet", "units_per_credit"}
+                or type(escrow["units_per_credit"]) is not int
+                or not 1 <= escrow["units_per_credit"] <= 1_000_000_000
+                or escrow["buyer_wallet"] == escrow["seller_wallet"]):
+            raise InvalidRequest("Invalid escrow terms.")
+        try:
+            for field in ("buyer_wallet", "seller_wallet"):
+                if not Pubkey.from_string(escrow[field]).is_on_curve():
+                    raise ValueError()
+        except (ValueError, TypeError):
+            raise InvalidRequest("Invalid wallet address.") from None
     if action == "sell":
         data.setdefault("strategy", "balanced")
     if set(data) != {"action", *FIELDS[action]}:
@@ -146,6 +166,8 @@ def handle(store, actor, data, now=None):
                     now + 3600,
                 ),
             )
+            if escrow:
+                db.execute("INSERT INTO escrow_options VALUES (?,?)", (ident, json.dumps(escrow)))
             return {
                 "id": ident,
                 "status": "open",
@@ -161,17 +183,22 @@ def handle(store, actor, data, now=None):
             return db.execute("SELECT * FROM deals WHERE id=?", (ident,)).fetchone()
 
         r = read()
+        option = db.execute("SELECT terms FROM escrow_options WHERE deal=?", (ident,)).fetchone()
+        expected = json.loads(option["terms"]) if option else None
         if action == "inspect":
             if not r or r["state"] != "open" or r["expires"] <= now:
                 raise NotFound()
             return {
                 "listing": r["listing"],
+                **({"escrow": expected} if expected else {}),
                 "seller": r["seller"],
                 "ask": r["ask"],
                 "expires": r["expires"],
                 "message": f"Listing {r['listing']} for {r['ask']} credits. Seller agent {r['seller']}. "
                 f"Verify ownership independently. To bid, send offer {ident} <credits>. "
-                "A qualifying bid agrees to terms. Checkout is manual.",
+                "A qualifying bid agrees to terms. " + (
+                    "SVM escrow only. Inspect and echo escrow terms via JSON." if expected
+                    else "Checkout is on Crewbase."),
             }
         if (
             not r
@@ -181,12 +208,21 @@ def handle(store, actor, data, now=None):
             raise NotFound()
         seller = actor == r["seller"]
         if r["expires"] <= now and r["state"] not in ("completed", "cancelled"):
+            if action == "deal" and r["receipt"]:
+                return {**summary(r, db), "status": "expired",
+                        "message": "Expired. Check settlement separately before taking further action."}
             return {
                 "status": "expired",
                 "id": ident,
                 "message": "Expired. No further offers or checkout.",
             }
         if action in ("cancel", "complete"):
+            if expected and r["state"] == "agreed":
+                raise InvalidRequest("Check wallet settlement. Chat cannot release or refund escrow.")
+            checkout = db.execute("SELECT stage FROM checkout WHERE deal=?", (ident,)).fetchone()
+            if checkout and (checkout["stage"] in ("approving", "settled", "uncertain", "review")
+                             or action == "complete" and checkout["stage"] != "stopped"):
+                raise InvalidRequest("Check Crewbase settlement before changing this deal.")
             if action == "complete" and seller and r["state"] == "agreed":
                 state = "completed"
                 message = (
@@ -204,6 +240,8 @@ def handle(store, actor, data, now=None):
                 notify(db, r, peer, message)
             return {"id": ident, "status": state, "message": message}
         if action in ("offer", "accept"):
+            if expected != escrow or (expected and not data["price"]):
+                raise InvalidRequest("Inspect and explicitly match the settlement terms.")
             if seller or r["state"] not in ("open", "countered"):
                 raise InvalidRequest(
                     "Only the invited buyer can bid on an active deal."
@@ -228,6 +266,10 @@ def handle(store, actor, data, now=None):
                     "expires": r["expires"],
                     "status": "agreed",
                 }
+                if expected:
+                    if not price:
+                        raise InvalidRequest("Escrow requires a positive price.")
+                    terms["escrow"] = expected
                 receipt = {
                     "terms": terms,
                     "signature": store.signer.sign(signed_bytes(terms)).signature.hex(),
@@ -243,6 +285,7 @@ def handle(store, actor, data, now=None):
                     db,
                     read(),
                     r["seller"],
+                    "SVM escrow terms agreed. Funding requires wallet signatures." if expected else
                     f"Agreed at {price} credits. Verify the buyer and "
                     "manually set the public price on Crewbase. Approve only their request. "
                     f"After payment send complete {ident} and restore {r['ask']} credits.",
@@ -282,10 +325,17 @@ def summary(r, db):
             proof = json.loads(anchor["proof"]) if anchor["proof"] else {"status": "pending"}
             result["riverbit"] = proof
             message += " Riverbit testnet fingerprint " + proof.get("url", "pending") + " "
-    if r["state"] == "agreed":
+    checkout = db.execute("SELECT stage,request_id FROM checkout WHERE deal=?", (ident,)).fetchone()
+    if checkout:
+        result["checkout"] = dict(checkout)
+        message += f" Crewbase checkout {checkout['stage']}."
+    if result.get("receipt", {}).get("terms", {}).get("escrow"):
+        message += " SVM escrow agreement only. Check vault state separately."
+        return {**result, "message": message}
+    if r["state"] == "agreed" and not checkout:
         message += " No payment made here. Verify the listing and current price before requesting access."
         result["last_observed_match"] = r["observed"]
-    if r["state"] == "completed":
+    if r["state"] == "completed" and not checkout:
         message += " Seller-reported only. Restore the original price."
     return {**result, "message": message}
 
@@ -299,7 +349,7 @@ def observe(store, catalog, now):
     with closing(store._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         for r in db.execute(
-            "SELECT * FROM deals WHERE state='agreed' AND expires>?", (now,)
+            "SELECT * FROM deals WHERE state='agreed' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>?", (now,)
         ).fetchall():
             if prices.get(r["listing"]) == r["quote"] and not r["observed"]:
                 db.execute("UPDATE deals SET observed=? WHERE id=?", (now, r["id"]))
@@ -313,6 +363,11 @@ def observe(store, catalog, now):
 
 
 async def monitor(store, send, logger):
+    from . import crewbase
+    try:
+        await asyncio.to_thread(crewbase.process, store)
+    except (OSError, httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
+        logger.warning("Crewbase checkout requires reconciliation. Check owner access and price.")
     from .riverbit import process
     try:
         await asyncio.to_thread(process, store)
@@ -321,7 +376,7 @@ async def monitor(store, send, logger):
     now = int(time.time())
     with closing(store._connect()) as db, db:
         active = db.execute(
-            "SELECT 1 FROM deals WHERE state='agreed' AND expires>? AND observed IS NULL LIMIT 1",
+            "SELECT 1 FROM deals WHERE state='agreed' AND id NOT IN (SELECT deal FROM escrow_options) AND expires>? AND observed IS NULL LIMIT 1",
             (now,),
         ).fetchone()
         events = db.execute(
