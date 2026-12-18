@@ -35,6 +35,12 @@ Creator names, listing links, and call methods are **TBD** until acquisition. Re
 3. **Missing evidence or identity warning:** Missing costs are not zero. If both domains match one profile and the demo buyer requires independent bids, hold for Need more info. If Glasser is unavailable, show the lookup is unverified. Label a simulated duplicate; do not pass it off as live.
 4. **Reusable route:** Repeat with an unrelated question from a different caller using the same interface and no quote-specific or paid calls.
 
+## Optional demo beat: signed proof of decision
+
+After the reviewer chooses B, show a signed receipt bound to that decision, its recipient, the option, and the exact reviewed brief. With the trusted service public key, the caller verifies **B at $1,050**. Change the brief to **$1,250** or change **B to A**. Verification must reject the edited input. This is evidence that the service recorded a choice for that version, not a signature by the reviewer or permission to transact.
+
+The [standalone receipt demo](../src/decision_card/receipt_demo.py) is runnable now from the repository root with the starter environment. Run `.\.venv\Scripts\python.exe -m src.decision_card.receipt_demo` in Windows PowerShell or `.venv/bin/python -m src.decision_card.receipt_demo` on macOS/Linux. It uses an ephemeral Ed25519 key and a simulated choice; it is not wired to ASI:One, does not authenticate a human, and makes no network calls. The live flow must use a configured service key and an authenticated decision before issuing receipts. Testnet timestamping is a stretch idea only; no anchor, payment, or wallet is used.
+
 ## Submission constraints
 
 - Publish our three Python `uagents` on Agentverse and verify ASI:One discovery. The primary workflow must complete inside ASI:One.
