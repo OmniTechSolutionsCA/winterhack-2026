@@ -1,6 +1,8 @@
-# Gig Check | Winterhack 2026
+# Winterhack 2026 | Decision Card
 
-Private Python starter for checking a band's booking sheet against venue load-in instructions. The synthetic inputs describe a 7 p.m. load-in and a dock that closes at 6:30 p.m. This commit sets up the environment only; the agents, tool adapters, and conflict check are not implemented.
+**Active spec:** [Decision Card](docs/decision-card.md) describes the three-agent workflow, demo and live routes, external tool slots, and acceptance tests.
+
+**Earlier design:** [Gig Check requirements](docs/requirements.md) remain as a reference. The current private Python starter still contains the original `gig_check` scaffolding and its two synthetic venue fixtures; Decision Card agents are not implemented in this documentation change.
 
 ## Setup and test
 
@@ -29,4 +31,4 @@ No keys, external services, or `.env` file are needed for the smoke tests. Depen
 - `fixtures/`: synthetic booking and venue records.
 - `tests/`: runtime, SDK import, and fixture checks.
 
-Next milestone: one hosted Agentverse agent replies inside ASI:One via Agent Chat Protocol. No deployments, publishing, or marketplace transactions are configured.
+Next milestone for Decision Card: a separate calling agent submits a request, an authorized reviewer chooses in ASI:One, and only the original caller retrieves that result. No deployments, publishing, or marketplace transactions are configured.
