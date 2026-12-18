@@ -1,0 +1,7 @@
+{
+  "synthetic": true,
+  "show_id": "demo-winter-show",
+  "source": "Synthetic venue instructions, loading dock section",
+  "venue_timezone": "America/Los_Angeles",
+  "dock_closes_at": "2026-12-18T18:30:00-08:00"
+}

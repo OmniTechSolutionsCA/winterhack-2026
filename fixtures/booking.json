@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "show_id": "demo-winter-show",
+  "source": "Synthetic booking sheet, page 1",
+  "venue_timezone": "America/Los_Angeles",
+  "load_in_at": "2026-12-18T19:00:00-08:00",
+  "soundcheck_at": "2026-12-18T19:30:00-08:00",
+  "doors_at": "2026-12-18T20:00:00-08:00"
+}

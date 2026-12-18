@@ -1,0 +1,9 @@
+[project]
+name = "gig-check"
+version = "0.0.1"
+description = "Gig Check environment starter for AgentVerse Winterhack"
+requires-python = ">=3.12,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
