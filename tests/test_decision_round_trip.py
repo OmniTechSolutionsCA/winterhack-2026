@@ -223,3 +223,63 @@ def test_env_file_is_created_once_and_loaded(tmp_path, monkeypatch):
     assert os.environ[config.seed_var("brief_builder")] == "already set"
     assert len(os.environ[config.seed_var("decision_desk")]) == 64
     assert len(set(config.seeds().values())) == 3 and env.read_text() == first
+
+
+def test_plain_language_request_and_readable_replies(tmp_path):
+    from decision_card.acp_agents import parse_plain_request, render_text
+    store = DecisionStore(tmp_path / "db")
+    text = "Ship today or after the holiday? Options: Ship today; Ship in January"
+    req, _ = dispatch(store, "brief_builder", "person", text,
+                      info={"desk_address": "agent1desk", "relay_address": "agent1relay"})
+    d = req["decision_id"]
+    said = render_text("brief_builder", req)
+    assert req["review_command"] in said and "agent1desk" in said and d in said
+    opened, card = dispatch(store, "decision_desk", "person", req["review_command"])
+    assert opened["options"] == {"A": {"label": "Ship today", "evidence": []},
+                                 "B": {"label": "Ship in January", "evidence": []}}
+    body, _ = dispatch(store, "decision_relay", "person", f"status {d}")
+    assert render_text("decision_relay", body) == f"Decision {d} is pending."
+    assert render_text("decision_desk", dispatch(store, "decision_desk", "person", f"choose {d} B")[0]).startswith("Recorded.")
+    body, _ = dispatch(store, "decision_relay", "person", f"status {d}")
+    assert "selected B" in render_text("decision_relay", body)
+    assert [o["label"] for o in parse_plain_request("Pick?\noptions:\n1. Red\n2. Green\n- Blue")["options"]] == ["Red", "Green", "Blue"]
+    assert [o["label"] for o in parse_plain_request("Lunch? Options: tacos, ramen")["options"]] == ["tacos", "ramen"]
+    assert parse_plain_request("What can you do?") is None
+    help_text = render_text("brief_builder", dispatch(store, "brief_builder", "person", "What can you do?")[0])
+    assert "Options: Ship today; Ship in January" in help_text
+
+
+def test_operator_channel_captures_only_replies_from_agents_we_asked(tmp_path):
+    store = DecisionStore(tmp_path / "db")
+    assert not store.operator_capture(role="brief_builder", peer="closer", text="unsolicited")
+    row = store.operator_ask(role="brief_builder", peer="closer", text="Find buyers")
+    assert store.operator_outbox("brief_builder") == [(row, "closer", "Find buyers")]
+    assert store.operator_outbox("decision_desk") == []
+    store.operator_mark_sent(row)
+    assert store.operator_outbox("brief_builder") == []
+    assert store.operator_capture(role="brief_builder", peer="closer", text="Here are 3 teams")
+    assert not store.operator_capture(role="brief_builder", peer="stranger", text="hi")
+    assert not store.operator_capture(role="decision_desk", peer="closer", text="hi")
+    assert [t for _, t in store.operator_replies(role="brief_builder", peer="closer", after_id=row)] == ["Here are 3 teams"]
+    assert not store.operator_capture(role="brief_builder", peer="closer", text="late", window_seconds=-1)
+
+
+def test_agent_can_learn_what_this_is_and_request_an_approval(tmp_path):
+    from decision_card.acp_agents import render_text
+    store = DecisionStore(tmp_path / "db")
+    about, _ = dispatch(store, "brief_builder", "buyer", "What can you do?")
+    assert "error" not in about and "Approve: buy the $40 gift bundle" in render_text("brief_builder", about)
+    contract, _ = dispatch_json(store, "brief_builder", "buyer", action="describe")
+    assert contract["price"].startswith("free") and "request_approval" in contract["json_requests"]
+    req, _ = dispatch(store, "brief_builder", "buyer", "Approve: buy the $40 gift bundle")
+    assert req["question"] == "Approve: buy the $40 gift bundle?"
+    assert req["options"] == {"approve": "Approve", "reject": "Reject"}
+    assert "- approve: Approve" in render_text("brief_builder", req)
+    same, _ = dispatch_json(store, "brief_builder", "buyer", action="request_approval",
+                            summary="wire $500 to the vendor")
+    d = same["decision_id"]
+    dispatch(store, "decision_desk", "boss", same["review_command"])
+    dispatch(store, "decision_desk", "boss", f"choose {d} reject")
+    assert dispatch_json(store, "decision_relay", "buyer", action="get_decision",
+                         decision_id=d)[0]["selected_option"] == "reject"
+    assert dispatch_json(store, "brief_builder", "buyer", action="request_approval")[0]["error"] == "invalid_request"

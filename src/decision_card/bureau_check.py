@@ -61,7 +61,9 @@ def main() -> int:
 
         async def caller_got(ctx, sender, text, card):
             body = json.loads(text)
-            if sender == ours["brief_builder"]:
+            if sender == ours["brief_builder"] and body.get("status") == "open":
+                await ctx.send(reviewer.address, _chat(f"offer {body['id']} 5"))
+            elif sender == ours["brief_builder"]:
                 seen["request_reply_has_addresses"] = body.get("desk_address") == ours["decision_desk"]
                 await ctx.send(reviewer.address, _chat(body["review_command"]))  # private hand-off
             elif sender == ours["decision_relay"] and body.get("event") == "decision_result":
@@ -71,6 +73,11 @@ def main() -> int:
         async def reviewer_got(ctx, sender, text, card):
             if sender == caller.address:
                 await ctx.send(ours["decision_desk"], _chat(text))
+            elif text.startswith("Countered at 13 credits"):
+                ident = text.split("accept ")[1].split()[0]
+                await ctx.send(sender, _chat(json.dumps({"action":"offer", "id":ident, "price":9})))
+            elif text.startswith("{") and "receipt" in text:
+                seen["agreement"] = json.loads(text)["receipt"]["terms"]["credits"]
             elif card:
                 root = json.loads(card["card_payload"])["root"]
                 pick = next(c["action"]["selection"] for c in root["children"]
@@ -78,12 +85,16 @@ def main() -> int:
                 seen["card_shown"] = True
                 await ctx.send(sender, _chat(json.dumps(pick)))
             else:
-                seen["choice_reply"] = json.loads(text).get("status")
+                seen["choice_reply"] = "recorded" if text.startswith("Recorded.") else text
 
         caller, reviewer = _peer("caller", caller_got), _peer("reviewer", reviewer_got)
 
         @caller.on_event("startup")
         async def start(ctx: Context):
+            await ctx.send(ours["brief_builder"], _chat(json.dumps({
+                "action": "sell", "listing": str(uuid4()), "ask": 15, "minimum": 8,
+                "strategy": "aggressive",
+            })))
             await ctx.send(ours["brief_builder"], _chat(json.dumps({
                 "action": "request_decision",
                 "question": "Which quote includes teardown at the lower total?",
@@ -94,7 +105,7 @@ def main() -> int:
             })))
 
         started = datetime.now(timezone.utc)
-        expected = {"request_reply_has_addresses": True, "card_shown": True,
+        expected = {"agreement": 9, "request_reply_has_addresses": True, "card_shown": True,
                     "choice_reply": "recorded", "pushed_option": "B", "pushed_receipt": True}
 
         @caller.on_interval(period=0.5)

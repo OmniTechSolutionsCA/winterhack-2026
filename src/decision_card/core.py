@@ -83,6 +83,20 @@ class DecisionStore:
                     push_attempts INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            from .deals import initialize
+            initialize(db)
+            # Operator channel: messages we choose to send to another agent, and its replies.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS operator_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    peer TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    sent INTEGER NOT NULL DEFAULT 0,
+                    at INTEGER NOT NULL
+                )
+            """)
             # Databases created before result push lack the two delivery columns.
             have = {r["name"] for r in db.execute("PRAGMA table_info(decisions)")}
             for column in ("pushed", "push_attempts"):
@@ -205,6 +219,48 @@ class DecisionStore:
                     WHERE decision_id = ? AND pushed = 0""",
                 (int(delivered), decision_id),
             )
+
+    def operator_ask(self, *, role: str, peer: str, text: str) -> int:
+        """Queue a message for one of our agents to send. Returns its row id."""
+        _actor(peer)
+        with closing(self._connect()) as db, db:
+            return db.execute(
+                "INSERT INTO operator_messages (role, peer, direction, text, at) "
+                "VALUES (?, ?, 'out', ?, ?)", (role, peer, text, int(time.time())),
+            ).lastrowid
+
+    def operator_outbox(self, role: str) -> list[tuple[int, str, str]]:
+        with closing(self._connect()) as db:
+            return [(r["id"], r["peer"], r["text"]) for r in db.execute(
+                "SELECT id, peer, text FROM operator_messages "
+                "WHERE role = ? AND direction = 'out' AND sent = 0 ORDER BY id", (role,))]
+
+    def operator_mark_sent(self, row_id: int) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE operator_messages SET sent = 1 WHERE id = ?", (row_id,))
+
+    def operator_capture(self, *, role: str, peer: str, text: str,
+                         window_seconds: int = 900) -> bool:
+        """Keep a reply from an agent we recently messaged. False for everyone else."""
+        with closing(self._connect()) as db, db:
+            asked = db.execute(
+                "SELECT 1 FROM operator_messages WHERE role = ? AND peer = ? "
+                "AND direction = 'out' AND at > ? LIMIT 1",
+                (role, peer, int(time.time()) - window_seconds),
+            ).fetchone()
+            if asked is None:
+                return False
+            db.execute(
+                "INSERT INTO operator_messages (role, peer, direction, text, sent, at) "
+                "VALUES (?, ?, 'in', ?, 1, ?)", (role, peer, text, int(time.time())),
+            )
+            return True
+
+    def operator_replies(self, *, role: str, peer: str, after_id: int) -> list[tuple[int, str]]:
+        with closing(self._connect()) as db:
+            return [(r["id"], r["text"]) for r in db.execute(
+                "SELECT id, text FROM operator_messages WHERE role = ? AND peer = ? "
+                "AND direction = 'in' AND id > ? ORDER BY id", (role, peer, after_id))]
 
     def _result(self, row: sqlite3.Row) -> dict[str, Any]:
         decision_id, caller = row["decision_id"], row["caller"]
