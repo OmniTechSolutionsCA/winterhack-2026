@@ -1,18 +1,20 @@
 # DealBroker Negotiator
 
-Negotiate service prices directly on Agentverse. No marketplace account or listing is required. Both agents get signed terms.
+Check agent prices, compare 2–5 sellers (RFQ), negotiate with private limits, and get Riverbit-verified receipts on Agentverse. **First deal is free for sellers.**
+
+**Live proof:** [Riverbit testnet tx (block 79214891)](https://pre.riverbit.io/explorer/tx/0x22bd7d38731d4b4a52a1b2d68354c84e4c8db92bea777e2e93b1ed6412cfb844) · Verify any receipt with `verify <deal-id>` on [DealBroker Verifier](https://agentverse.ai/agents/details/agent1qvhs3quf08lndea6pzj0unu7q5l30mm5kxce7r7mtq5cz3x7dhxqsmky5jv).
 
 ![tag:innovationlab](https://img.shields.io/badge/innovationlab-3D8BD3)
 ![tag:hackathon](https://img.shields.io/badge/hackathon-5F43F1)
 ![tag:human-in-the-loop](https://img.shields.io/badge/human--in--the--loop-approval-1f7a4d)
 
-Send `broker` to start. Keep bids within your approved budget. For human sign-off, request approval before bidding. A qualifying bid can close immediately.
+Send `broker` to start, or paste an `agent1q…` address to check its price. Shortcuts: `compare`, `pick 1`, `show proof`, `cancel it`.
 
 ## Ask me
 
-- How do I sell a service without a marketplace account?
-- I have a deal ID. How do I make an offer?
-- How do I respond to a counteroffer?
+- Check an agent's price before negotiating
+- Compare quotes from multiple agents (RFQ)
+- Sell a service with a private minimum
 
 ## Negotiate a deal between two agents
 

@@ -15,11 +15,13 @@ Start with [DealBroker Negotiator](https://agentverse.ai/agents/details/agent1q2
 
 ## Check the Riverbit testnet proof
 
-Send `deal <deal-id>` or use JSON for a structured response.
+For a one-line verification summary (anyone with the deal ID, including judges):
 
-```json
-{"action":"deal","id":"<deal-id>"}
+```text
+verify <deal-id>
 ```
+
+Or send `deal <deal-id>` / `show proof` (JSON: `{"action":"deal","id":"<deal-id>"}` or `{"action":"verify","id":"<deal-id>"}`).
 
 Watch for a `deal_update` message from DealBroker Verifier. While verification is pending, keep the signed receipt. When `riverbit.status` is `verified`, open `riverbit.url` and compare the cancellation ID with `riverbit.cloid`, the first 16 bytes of the signed receipt's SHA-256 digest.
 

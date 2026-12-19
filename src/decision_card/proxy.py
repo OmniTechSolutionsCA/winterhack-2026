@@ -319,9 +319,13 @@ def parse(text: str) -> dict | None:
             svc = re.sub(r"\b(?:for|between|across|from|with|and)\b", " ", svc, flags=re.IGNORECASE)
             service = " ".join(svc.replace(",", " ").split()).strip(" .:;!?") or "service"
             return {"action": "rfq", "service": service[:256], "sellers": all_addrs[:5]}
+        if len(words) == 1 and head == "compare":
+            return {"action": "rfq_latest"}
         if len(words) == 2 and not words[1].startswith("agent1"):
             return {"action": "rfq_status", "id": words[1]}
         raise InvalidRequest("Use: rfq <service> <agent1> <agent2> [agent3...]  (or: rfq <rfq-id>)")
+    if head == "pick" and len(words) == 2 and words[1].isascii() and words[1].isdigit():
+        return {"action": "rfq_pick_latest", "choice": int(words[1])}
     if head == "pick" and len(words) == 3 and words[2].isascii() and words[2].isdigit():
         return {"action": "rfq_pick", "id": words[1], "choice": int(words[2])}
     if len(all_addrs) >= 2 and head != "negotiate":

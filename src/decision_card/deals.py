@@ -407,6 +407,63 @@ def summary(r, db):
     return {**result, "message": message}
 
 
+def verify_report(store, deal_id):
+    """Public verification summary for a signed deal receipt (never exposes private minimums)."""
+    if not isinstance(deal_id, str) or not deal_id.strip():
+        raise InvalidRequest("Use: verify <deal-id>")
+    deal_id = deal_id.strip()
+    with closing(store._connect()) as db:
+        r = db.execute("SELECT * FROM deals WHERE id=?", (deal_id,)).fetchone()
+        if not r:
+            raise NotFound()
+        anchor = db.execute("SELECT proof FROM riverbit WHERE deal=?", (deal_id,)).fetchone()
+    if not r["receipt"]:
+        return {
+            "id": deal_id,
+            "status": r["state"],
+            "signature_valid": False,
+            "riverbit": {"status": "none"},
+            "message": f"Deal `{deal_id}` is **{r['state']}** — no signed receipt has been issued yet.",
+        }
+    receipt = json.loads(r["receipt"])
+    sig_ok = bool(store.signer and verify(store.signer.verify_key, receipt))
+    from .registry import commitment
+    _, data = commitment(receipt)
+    digest = data[32:].hex()
+    cloid = "0x" + digest[:32]
+    proof = json.loads(anchor["proof"]) if anchor and anchor["proof"] else {"status": "pending"}
+    rb_status = proof.get("status", "pending")
+    rb_url = proof.get("url")
+    rb_block = proof.get("block")
+    cloid_match = (proof.get("cloid") == cloid) if proof.get("cloid") else None
+    lines = [
+        f"Verification report for deal `{deal_id}`:",
+        f"- Status: **{r['state']}** ({r['listing']}, {r['quote']} credits)",
+        f"- Ed25519 signature: **{'valid' if sig_ok else 'invalid'}**",
+        f"- SHA-256 digest: `{digest[:24]}…`",
+        f"- Expected Riverbit `cloid`: `{cloid}`",
+    ]
+    if rb_status == "verified" and rb_url:
+        match_note = " (matches receipt!)" if cloid_match else " (mismatch!)" if cloid_match is False else ""
+        lines.append(f"- Riverbit testnet: **verified** at block `{rb_block}`{match_note}")
+        lines.append(f"- Explorer: {rb_url}")
+    else:
+        lines.append(f"- Riverbit testnet: **{rb_status}**")
+    lines.append("\nNote: Proves the signed terms recorded by DealBroker — payment and delivery are separate.")
+    return {
+        "id": deal_id,
+        "status": r["state"],
+        "listing": r["listing"],
+        "credits": r["quote"],
+        "signature_valid": sig_ok,
+        "digest": digest,
+        "cloid": cloid,
+        "cloid_match": cloid_match,
+        "riverbit": proof,
+        "message": "\n".join(lines),
+    }
+
+
 def observe(store, catalog, now):
     if catalog.get("settings", {}).get("pricing_enabled") is not True:
         return

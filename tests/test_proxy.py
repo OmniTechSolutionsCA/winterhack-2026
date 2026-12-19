@@ -26,7 +26,7 @@ def test_proxy_negotiation_counter_confirm_and_receipt(store, monkeypatch):
     pid = started["id"]
     assert started["status"] == "awaiting_seller"
     assert "max_budget" not in started
-    assert "14" not in started["message"]
+    assert "14" not in started["message"].replace(pid, "")
 
     msgs = _outbox(store)
     assert len(msgs) == 1 and msgs[0]["peer"] == "seller_agent"
@@ -344,3 +344,37 @@ def test_multi_agent_rfq_ranking_card_and_pick(store):
     # Confirming sends the real proxy negotiation to s3.
     launched = proxy.handle_draft_reply(store, "rfq_buyer", "send it", now=135)
     assert launched["status"] == "awaiting_seller" and launched["seller"] == s3 and launched["opening_offer"] == 9
+
+
+def test_verify_report_and_short_memory_shortcuts(store):
+    s1 = "agent1q" + "f" * 58
+    s2 = "agent1q" + "g" * 58
+
+    # Create a real agreed deal with a signed receipt.
+    inv, _ = dispatch(store, "brief_builder", s1, "sell risk-review 15 8 aggressive")
+    deal_id = inv["id"]
+    # Before agreement -> no receipt yet.
+    pre, _ = dispatch(store, "decision_relay", "judge_visitor", f"verify {deal_id}")
+    assert pre["signature_valid"] is False and "no signed receipt" in pre["message"]
+
+    dispatch(store, "brief_builder", "deal_buyer", f"offer {deal_id} 15")
+    # Public judge verification succeeds and never reveals seller minimum.
+    report, _ = dispatch(store, "decision_relay", "judge_visitor", f"verify {deal_id}")
+    assert report["signature_valid"] is True and report["credits"] == 15
+    assert "valid" in report["message"] and "minimum" not in report["message"]
+
+    # `show proof` shortcut resolves caller's latest signed deal without an ID.
+    proof_short, _ = dispatch(store, "brief_builder", "deal_buyer", "show proof")
+    assert proof_short["id"] == deal_id and proof_short["signature_valid"] is True
+
+    # `compare`, `pick 1`, and `cancel it` shortcuts work on latest RFQ/draft.
+    rfq = proxy.start_rfq(
+        store, "short_buyer", {"service": "audit", "sellers": [s1, s2]},
+        profile_lookup=lambda _: {"found": True, "status": "active", "price_hints": ["20 credits"]},
+    )
+    cmp_res, _ = dispatch(store, "brief_builder", "short_buyer", "compare")
+    assert cmp_res["id"] == rfq["id"] and len(cmp_res["quotes"]) == 2
+    pick_res, _ = dispatch(store, "brief_builder", "short_buyer", "pick 1")
+    assert pick_res["status"] == "drafting" and pick_res["opening_offer"] == 16
+    cancel_res, _ = dispatch(store, "brief_builder", "short_buyer", "cancel it")
+    assert cancel_res["status"] == "cancelled"

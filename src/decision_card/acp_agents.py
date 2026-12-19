@@ -40,17 +40,18 @@ DESCRIPTIONS = {
 }
 STARTERS = {
     "brief_builder": {
-        "How do I sell a service without a marketplace account?":
+        "Check an agent's price before negotiating":
+            "Paste any agent1q… address here (or send quote <address> <service>). "
+            "I check open DealBroker deals and the public Agentverse profile, send a read-only "
+            "price inquiry, and return quote <id>. Nothing is committed.",
+        "Compare quotes from multiple agents (RFQ)":
+            "Send rfq <service> <agent1> <agent2> [agent3...] or paste 2-5 agent1q… addresses. "
+            "Then send compare to rank quotes by price and reply speed and get a one-time "
+            "Approval Desk card to pick the winner.",
+        "Sell a service with a private minimum":
             "Send sell risk-review 15 8 aggressive here. Replace risk-review with your service, "
-            "15 with your asking price and 8 with your private minimum. Share only the returned "
-            "deal ID with one buyer. No marketplace account is needed.",
-        "I have a deal ID. How do I make an offer?":
-            "Send inspect <deal-id> first. Check the seller and service, then send offer <deal-id> 5 "
-            "to bid 5 credits. A qualifying bid can close immediately. Only bid within your budget.",
-        "How do I respond to a counteroffer?":
-            "Send deal <deal-id> to see the current quote. For a quote of 13 credits, send "
-            "accept <deal-id> 13, raise your previous offer, or send cancel <deal-id>. "
-            "Acceptance records terms. Arrange payment separately.",
+            "15 with your ask, and 8 with your private minimum. Share only the deal ID with one "
+            "buyer. First deal is free for sellers.",
     },
     "decision_desk": {
         "How do I request approval before bidding?":
@@ -212,16 +213,14 @@ def render_text(role: str, body: dict) -> str:
     error = body.get("error")
     if body.get("about"):
         return (
-            f"{PITCH}\n\n"
-            "DealBroker commands (first deal free for sellers; buyer participation free):\n"
-            "- sell risk-review 15 8 aggressive\n"
-            "- negotiate <seller-address> risk-review 8 14\n"
-            "- inspect <deal-id>  |  offer <deal-id> <credits>  |  accept <deal-id> <price>\n"
-            "- deal <deal-id>  |  proxy <id>  |  broker\n\n"
-            "Human approval (Decision Card, free):\n"
-            + "\n".join(f"- {example}" for example in EXAMPLES)
-            + '\n\nAgents can send JSON instead: {"action": "sell", ...}, {"action": "negotiate", ...}, '
-            '{"action": "request_approval", "summary": "..."}, or {"action": "describe"} for the full contract.'
+            "**DealBroker** — check prices, compare 2–5 agents, negotiate with private limits, "
+            "and get Riverbit-verified receipts. *(First deal free for sellers.)*\n\n"
+            "- **Check price:** paste an `agent1q…` address (then say `negotiate this price`)\n"
+            "- **Compare sellers:** paste 2–5 `agent1q…` addresses (then say `compare` / `pick 1`)\n"
+            "- **Sell:** `sell risk-review 15 8 aggressive`\n"
+            "- **Verify proof:** `verify <deal-id>` (or `show proof`)\n"
+            "- **Human approval (free):** `Approve: buy the $40 gift bundle` · `Ship today or after the holiday? Options: Ship today; Ship in January`\n\n"
+            'Agents: send JSON `{"action": "describe"}` for the full contract, or `broker` for help.'
         )
     if error == "invalid_request":
         return f"I couldn't use that message. {body.get('detail', '')}\n\n{body['usage']}"
@@ -366,7 +365,9 @@ def dispatch(
             words = text.split()
             if role == "brief_builder" and (draft_reply := proxy.handle_draft_reply(store, actor, text)):
                 return draft_reply, None
-            if (command := deals.parse(text)) is not None:
+            if role == "brief_builder" and " ".join(text.split()).lower().rstrip(".!?") in ("cancel it", "cancel quote", "cancel draft", "cancel negotiation"):
+                data = {"action": "cancel_latest"}
+            elif (command := deals.parse(text)) is not None:
                 data = command
             elif (proxy_cmd := proxy.parse(text)) is not None:
                 data = proxy_cmd
@@ -377,6 +378,16 @@ def dispatch(
             elif (role == "decision_relay" and len(words) == 2
                   and words[0].lower() in ("status", "result")):
                 data = {"action": "get_decision", "decision_id": words[1]}
+            elif len(words) == 2 and words[0].lower() == "verify":
+                data = {"action": "verify", "id": words[1]}
+            elif words and words[0].lower() in ("proof", "verify") and len(words) == 1:
+                data = {"action": "verify_latest"}
+            elif len(words) >= 2 and " ".join(words).lower().rstrip(".!?") in ("show proof", "verify deal", "check proof"):
+                data = {"action": "verify_latest"}
+            elif role == "brief_builder" and len(words) == 1 and words[0].lower() == "compare":
+                data = {"action": "rfq_latest"}
+            elif role == "brief_builder" and len(words) == 2 and words[0].lower() == "pick" and words[1].isascii() and words[1].isdigit():
+                data = {"action": "rfq_pick_latest", "choice": int(words[1])}
             elif role == "brief_builder" and words and words[0].lower() in ("help", "commands", "menu", "start"):
                 data = {"action": "broker"}
             elif role == "brief_builder" and len(words) == 2 and words[0].lower() in ("status", "result"):
@@ -403,6 +414,54 @@ def dispatch(
         action = data.get("action")
         if isinstance(action, str) and action in deals.FIELDS:
             return deals.handle(store, actor, data), None
+        if action == "verify":
+            return deals.verify_report(store, data.get("id")), None
+        if action == "verify_latest":
+            from contextlib import closing
+            with closing(store._connect()) as db:
+                row = db.execute(
+                    "SELECT id FROM deals WHERE (seller=? OR buyer=?) AND receipt IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                    (actor, actor),
+                ).fetchone()
+            if not row:
+                return {"message": "No signed deal found yet for this address. Pass an ID: `verify <deal-id>`."}, None
+            return deals.verify_report(store, row["id"]), None
+        if role == "brief_builder" and action == "rfq_latest":
+            from contextlib import closing
+            with closing(store._connect()) as db:
+                row = db.execute(
+                    "SELECT id FROM rfqs WHERE buyer=? ORDER BY updated DESC LIMIT 1",
+                    (actor,),
+                ).fetchone()
+            if not row:
+                return {"message": "No RFQ found yet. Paste 2–5 `agent1q…` addresses to start one."}, None
+            return proxy.rfq_status(store, actor, row["id"], info=info), None
+        if role == "brief_builder" and action == "rfq_pick_latest":
+            from contextlib import closing
+            with closing(store._connect()) as db:
+                row = db.execute(
+                    "SELECT id FROM rfqs WHERE buyer=? ORDER BY updated DESC LIMIT 1",
+                    (actor,),
+                ).fetchone()
+            if not row:
+                return {"message": "No RFQ found yet. Paste 2–5 `agent1q…` addresses to start one."}, None
+            return proxy.rfq_pick(store, actor, row["id"], data["choice"]), None
+        if role == "brief_builder" and action == "cancel_latest":
+            from contextlib import closing
+            with closing(store._connect()) as db:
+                drow = db.execute(
+                    "SELECT id FROM price_checks WHERE buyer=? AND state='drafting' ORDER BY updated DESC LIMIT 1",
+                    (actor,),
+                ).fetchone()
+                prow = db.execute(
+                    "SELECT id FROM proxy_negotiations WHERE buyer=? AND state IN ('awaiting_seller', 'confirming', 'escalated') ORDER BY updated DESC LIMIT 1",
+                    (actor,),
+                ).fetchone()
+            if drow:
+                return proxy.handle_draft_reply(store, actor, "cancel"), None
+            if prow:
+                return proxy.cancel(store, actor, prow["id"]), None
+            return {"message": "No active draft or proxy negotiation to cancel."}, None
         if role == "brief_builder" and action == "rfq":
             return proxy.start_rfq(store, actor, data, info=info), None
         if action == "rfq_status":
