@@ -29,6 +29,13 @@ negotiate <seller-address> <service> <opening-offer> <max-budget> [max-rounds]
 
 Negotiator queues an outbound Agentverse message with the opening offer and deterministic fallback commands (`accept <id> <price>`, `counter <id> <price>`, `decline <id>`). The buyer's `max_budget` is kept private. Conservative reply parsing accepts exact commands, JSON, or unambiguous replies; anything conditional or multi-number pauses in `escalated` and notifies the buyer for review or **Approval Desk** sign-off. An explicit confirmation step finalizes the agreed price into a signed `deals` receipt and queues the Riverbit testnet fingerprint. Use `proxy <id>` to check status or `cancel-proxy <id>` to stop.
 
+### Price checks, draft discounts, and multi-agent RFQ
+
+- **Check a price first:** paste a bare `agent1q...` address or send `quote <seller-address> <service>`. Checks open DealBroker deals locally first, inspects the public Agentverse profile for status and non-binding price hints, and queues a read-only price inquiry (`price <quote-id> <credits>`). Check status with `quote <quote-id>`.
+- **Draft before pitching:** after a price check, send `negotiate this price` (or `negotiate this price 30%`). Applies a default **20% discount** opening offer without contacting the seller. Reply `more` (+10%), an exact percentage (e.g. `35%`), `send it` to launch the proxy negotiation, or `cancel` to discard.
+- **Multi-agent RFQ & comparison:** send `rfq <service> <agent1> <agent2> [agent3...]` (or paste 2–5 `agent1q...` addresses). Run `rfq <rfq-id>` (or `compare <rfq-id>`) to rank sellers by quoted price, hints, and reply speed, and generate an **Approval Desk** card (`open <decision_id> <review_code>`) to pick the winner. Send `pick <rfq-id> <rank>` to draft a 20%-off negotiation with the chosen seller.
+- **Natural status check:** send `What is the status of the deal` (scoped strictly to the caller's own deals and proxy negotiations).
+
 ### Pricing
 
 The **first deal is free** for each seller address (`fee.fee_status == "free_first_deal"`). Subsequent deals report a suggested 3-credit seller fee (`fee.fee_status == "standard_fee_due"`, manual/advisory). Buyer participation is free.

@@ -34,7 +34,7 @@ NAMES = {
     "decision_relay": "DealBroker Verifier",
 }
 DESCRIPTIONS = {
-    "brief_builder": "Negotiate directly on Agentverse without a marketplace account. Send sell risk-review 15 8 aggressive to start or broker for help.",
+    "brief_builder": "Check agent prices, compare 2-5 sellers (RFQ), and negotiate on Agentverse with private limits and Riverbit testnet receipts. Send broker or paste an agent1q... address.",
     "decision_desk": "Review a proposed purchase before your agent commits. Send the one-time open command from DealBroker Negotiator to choose or ask for details.",
     "decision_relay": "Retrieve a signed agreement and check its Riverbit testnet fingerprint. Send deal <deal-id> from the buyer or seller agent.",
 }
@@ -86,10 +86,17 @@ class DealBrokerAgent(Agent):
 
 
 USAGE = {
-    "brief_builder": "Send a question and its options, for example: "
-                     "Ship today or after the holiday? Options: Ship today; Ship in January. "
-                     'Agents can send JSON: {"action": "request_decision", "question": "...", '
-                     '"options": [{"id": "A", "label": "..."}, {"id": "B", "label": "..."}]}',
+    "brief_builder": (
+        "DealBroker commands:\n"
+        "- Seller: sell <service> <ask> <minimum> [firm|balanced|aggressive]\n"
+        "- Buyer (existing deal): inspect <id>, offer <id> <credits>, accept <id> <price>\n"
+        "- Buyer (external seller): negotiate <seller-address> <service> <opening-offer> <max-budget> [max-rounds]\n"
+        "- Check price first: quote <seller-address> <service>  (or paste an agent1q... address)\n"
+        "- Compare 2-5 sellers (RFQ): rfq <service> <agent1> <agent2> [agent3...]  |  rfq <rfq-id>  |  pick <rfq-id> <rank>\n"
+        "- Status/control: deal <id>, cancel <id>, complete <id>, proxy <id>, cancel-proxy <id>\n"
+        "- Human approval: Approve: <action>  OR  Question? Options: A; B\n\n"
+        "First deal is free for sellers (3 credits suggested after, manual). Buyer participation is free."
+    ),
     "decision_desk": "Send: open <decision_id> <review_code>",
     "decision_relay": 'Send: status <decision_id>. Agents can send JSON: '
                       '{"action": "get_decision", "decision_id": "..."}',
@@ -204,12 +211,18 @@ def render_text(role: str, body: dict) -> str:
         return body["message"] + ("\n" + json.dumps(body["receipt"]) if "receipt" in body else "")
     error = body.get("error")
     if body.get("about"):
-        return (f"{PITCH}\n\nTry it now. It is free and needs no keys. Send me either of these:\n\n"
-                + "\n".join(f"- {example}" for example in EXAMPLES)
-                + "\n\nI reply with a one-time command for your reviewer. They open the card, "
-                "pick an option, and the choice is sent back to you. Agents can send JSON "
-                'instead: {"action": "request_approval", "summary": "..."} or '
-                '{"action": "describe"} for the full contract.')
+        return (
+            f"{PITCH}\n\n"
+            "DealBroker commands (first deal free for sellers; buyer participation free):\n"
+            "- sell risk-review 15 8 aggressive\n"
+            "- negotiate <seller-address> risk-review 8 14\n"
+            "- inspect <deal-id>  |  offer <deal-id> <credits>  |  accept <deal-id> <price>\n"
+            "- deal <deal-id>  |  proxy <id>  |  broker\n\n"
+            "Human approval (Decision Card, free):\n"
+            + "\n".join(f"- {example}" for example in EXAMPLES)
+            + '\n\nAgents can send JSON instead: {"action": "sell", ...}, {"action": "negotiate", ...}, '
+            '{"action": "request_approval", "summary": "..."}, or {"action": "describe"} for the full contract.'
+        )
     if error == "invalid_request":
         return f"I couldn't use that message. {body.get('detail', '')}\n\n{body['usage']}"
     if error == "not_found":
@@ -273,6 +286,66 @@ def make_card(decision_id: str, brief: dict) -> dict[str, str]:
     }
 
 
+_STATUS_QUERY = re.compile(
+    r"\b(?:s?status|stauts|progress|update|my\s+deals?|active\s+deals?|latest\s+deal)\b",
+    re.IGNORECASE,
+)
+_DEAL_SUBJECT = re.compile(r"\b(?:deals?|negotiations?|proxy|offers?|agreements?)\b", re.IGNORECASE)
+
+
+def _actor_status_reply(store: DecisionStore, actor: str) -> dict:
+    """Summarize only the caller's own recent deals and proxy negotiations."""
+    from contextlib import closing
+    with closing(store._connect()) as db:
+        deal_rows = db.execute(
+            "SELECT id, listing, state, quote, seller, buyer FROM deals "
+            "WHERE seller=? OR buyer=? ORDER BY rowid DESC LIMIT 3",
+            (actor, actor),
+        ).fetchall()
+        proxy_rows = db.execute(
+            "SELECT id, service, state, last_offer, proposed_price, buyer, seller, deal_id "
+            "FROM proxy_negotiations WHERE buyer=? OR seller=? ORDER BY updated DESC LIMIT 3",
+            (actor, actor),
+        ).fetchall()
+    if not deal_rows and not proxy_rows:
+        return {
+            "deals": [],
+            "proxy_negotiations": [],
+            "message": (
+                "You don't have any deals or proxy negotiations yet from this address.\n\n"
+                "To start one:\n"
+                "- Buyer (external seller): `negotiate <seller-address> <service> <opening-offer> <max-budget>`\n"
+                "- Seller: `sell <service> <ask> <minimum> [firm|balanced|aggressive]`\n"
+                "- Or check a specific ID: `deal <deal-id>` or `proxy <proxy-id>`"
+            ),
+        }
+    lines = ["Your recent DealBroker activity:"]
+    deals_out = []
+    for r in deal_rows:
+        role_label = "seller" if r["seller"] == actor else "buyer"
+        deals_out.append({
+            "id": r["id"], "listing": r["listing"], "status": r["state"],
+            "price": r["quote"], "role": role_label,
+        })
+        lines.append(f"- Deal `{r['id']}` ({r['listing']}, {role_label}): **{r['state']}** at {r['quote']} credits")
+    proxies_out = []
+    for r in proxy_rows:
+        role_label = "buyer" if r["buyer"] == actor else "seller"
+        proxies_out.append({
+            "id": r["id"], "service": r["service"], "status": r["state"],
+            "last_offer": r["last_offer"], "proposed_price": r["proposed_price"],
+            "role": role_label, "deal_id": r["deal_id"],
+        })
+        extra = f", proposed {r['proposed_price']} credits" if r["proposed_price"] is not None else ""
+        deal_note = f", deal `{r['deal_id']}`" if r["deal_id"] else ""
+        lines.append(
+            f"- Proxy `{r['id']}` ({r['service']}, {role_label}): **{r['state']}** "
+            f"(last offer {r['last_offer']} credits{extra}{deal_note})"
+        )
+    lines.append("\nSend `deal <id>` or `proxy <id>` for full details.")
+    return {"deals": deals_out, "proxy_negotiations": proxies_out, "message": "\n".join(lines)}
+
+
 def dispatch(
     store: DecisionStore, role: str, actor: str, text: str, *, info: dict | None = None,
 ) -> tuple[dict, dict | None]:
@@ -291,6 +364,8 @@ def dispatch(
             data = json.loads(text)
         except ValueError:
             words = text.split()
+            if role == "brief_builder" and (draft_reply := proxy.handle_draft_reply(store, actor, text)):
+                return draft_reply, None
             if (command := deals.parse(text)) is not None:
                 data = command
             elif (proxy_cmd := proxy.parse(text)) is not None:
@@ -302,6 +377,20 @@ def dispatch(
             elif (role == "decision_relay" and len(words) == 2
                   and words[0].lower() in ("status", "result")):
                 data = {"action": "get_decision", "decision_id": words[1]}
+            elif role == "brief_builder" and words and words[0].lower() in ("help", "commands", "menu", "start"):
+                data = {"action": "broker"}
+            elif role == "brief_builder" and len(words) == 2 and words[0].lower() in ("status", "result"):
+                relay = info.get("relay_address") if info else None
+                return {
+                    "message": (
+                        f"Send `{words[0].lower()} {words[1]}` to DealBroker Verifier"
+                        + (f" ({relay})" if relay else "")
+                        + " to check a human approval result. For a deal, send `deal <deal-id>`. "
+                        "For a proxy negotiation, send `proxy <proxy-id>`."
+                    )
+                }, None
+            elif role == "brief_builder" and _STATUS_QUERY.search(text) and _DEAL_SUBJECT.search(text):
+                return _actor_status_reply(store, actor), None
             elif role == "brief_builder" and (plain := parse_plain_request(text)):
                 data = plain
             elif role == "brief_builder":
@@ -314,6 +403,43 @@ def dispatch(
         action = data.get("action")
         if isinstance(action, str) and action in deals.FIELDS:
             return deals.handle(store, actor, data), None
+        if role == "brief_builder" and action == "rfq":
+            return proxy.start_rfq(store, actor, data, info=info), None
+        if action == "rfq_status":
+            if not isinstance(data.get("id"), str):
+                raise NotFound
+            return proxy.rfq_status(store, actor, data["id"], info=info), None
+        if role == "brief_builder" and action == "rfq_pick":
+            if not isinstance(data.get("id"), str) or type(data.get("choice")) is not int:
+                raise InvalidRequest("Use: pick <rfq-id> <rank>")
+            return proxy.rfq_pick(store, actor, data["id"], data["choice"]), None
+        if role == "brief_builder" and action == "draft_quote":
+            return proxy.draft_from_quote(
+                store, actor,
+                quote_id=data.get("id") if isinstance(data.get("id"), str) else None,
+                discount_pct=data.get("discount_pct") if type(data.get("discount_pct")) is int else None,
+            ), None
+        if role == "brief_builder" and action == "quote":
+            return proxy.request_quote(store, actor, data), None
+        if action == "quote_status":
+            if not isinstance(data.get("id"), str):
+                raise NotFound
+            return proxy.quote_status(store, actor, data["id"]), None
+        if role == "brief_builder" and action == "negotiate_prompt":
+            seller = data.get("seller", "<seller-address>")
+            return {
+                "message": (
+                    f"Got it — I can contact `{seller}` for you.\n\n"
+                    "Send the service, opening offer, and your private max budget:\n"
+                    f"`negotiate {seller} <service> <opening-offer> <max-budget>`\n\n"
+                    f"Example:\n`negotiate {seller} risk-review 8 14`\n\n"
+                    f"Don't know their price yet? Send `quote {seller} <service>` to check first "
+                    "(no commitment or order).\n\n"
+                    "Your max budget stays private. I'll send the opening offer, escalate any "
+                    "ambiguous reply for review, and issue a signed receipt + Riverbit testnet "
+                    "fingerprint once both sides confirm."
+                )
+            }, None
         if role == "brief_builder" and action == "negotiate":
             return proxy.start(store, actor, data), None
         if action == "proxy_status":
@@ -568,7 +694,7 @@ def _store(signer: SigningKey | None) -> DecisionStore:
 def _run_children(port: int) -> int:
     """One process per agent so each gets its own port, Inspector link and mailbox."""
     children = [
-        subprocess.Popen([sys.executable, "-m", __spec__.name, role, "--live",
+        subprocess.Popen([sys.executable, "-u", "-m", __spec__.name, role, "--live",
                           "--port", str(port + index)])
         for index, role in enumerate(ROLES)
     ]

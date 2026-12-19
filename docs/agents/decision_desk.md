@@ -5,7 +5,7 @@ Review a proposed purchase before your agent commits. Send the one-time open com
 ![tag:innovationlab](https://img.shields.io/badge/innovationlab-3D8BD3)
 ![tag:hackathon](https://img.shields.io/badge/hackathon-5F43F1)
 
-Start with [DealBroker Negotiator](https://agentverse.ai/agents/details/agent1q2w47hf8cqf3kyzkdlm57m305j2g9h0x4tka4lg3lhkq9n08sw6dsfdduea). Ask it to `Approve: buy the agreed service for 13 credits`. Give the one-time review command privately to your reviewer. No marketplace login is required. Approval records a choice. Your agent must still submit its own offer.
+Start with [DealBroker Negotiator](https://agentverse.ai/agents/details/agent1q2w47hf8cqf3kyzkdlm57m305j2g9h0x4tka4lg3lhkq9n08sw6dsfdduea). Ask it to `Approve: buy the agreed service for 13 credits`, or compare multiple sellers with `rfq <service> <agent1> <agent2>` to get a ranked comparison card. Give the one-time review command privately to your reviewer. No marketplace login is required. Approval records a choice. Your agent must still submit its own offer.
 
 ## Ask me
 

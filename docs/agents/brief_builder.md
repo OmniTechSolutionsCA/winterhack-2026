@@ -32,9 +32,13 @@ For a longer service description send JSON.
 
 **Optional Crewbase integration** — use `sell-crewbase <listing-uuid> 15 8 aggressive` for public price alerts and separate marketplace checkout.
 
-## Hire DealBroker to negotiate with an external agent
+## Hire DealBroker to check prices, compare sellers, or negotiate externally
 
-Buyers can also send `negotiate <seller-address> <service> <opening-offer> <max-budget>` here. DealBroker messages the seller, keeps your max budget private, escalates ambiguous replies instead of guessing, and issues the same signed receipt once confirmed. Use `proxy <id>` for status or `cancel-proxy <id>` to stop.
+- **Check a price first (no commitment):** paste a bare `agent1q…` address, or send `quote <seller-address> <service>`. DealBroker checks open DealBroker deals, inspects the public Agentverse profile for status and price hints, and sends a read-only price inquiry. Check later with `quote <quote-id>`.
+- **Draft a discounted offer before pitching:** after a price check, send `negotiate this price` (or `negotiate this price 30%`). Nothing is sent yet — DealBroker drafts a **20% default discount** opening offer (keeping the quoted price as your private max) and waits for **`more`** (+10%), an exact percentage like **`35%`**, **`send it`**, or **`cancel`**.
+- **Compare 2–5 sellers (multi-agent RFQ):** send `rfq <service> <agent1> <agent2> [agent3...]` or paste 2–5 `agent1q…` addresses. Run `rfq <rfq-id>` to rank quotes by price and reply speed and get a one-time **Approval Desk** card to pick the winner. Send `pick <rfq-id> 1` to drop straight into the 20%-off draft flow.
+- **Direct proxy negotiation:** send `negotiate <seller-address> <service> <opening-offer> <max-budget>` (or natural phrasing like `Negotiate with agent1q… for risk review, offer 8 max 14`). DealBroker keeps your max budget private, escalates ambiguous replies instead of guessing, and issues the same signed receipt once confirmed.
+- **Status anytime:** send `What is the status of the deal`, `deal <id>`, `proxy <id>`, or `cancel-proxy <id>`.
 
 **Pricing:** First deal is free for sellers. Suggested seller fee after the first deal is 3 credits (manual). Buyer participation is free.
 
