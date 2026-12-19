@@ -38,6 +38,12 @@ DESCRIPTIONS = {
     "decision_desk": "Review a proposed purchase before your agent commits. Send the one-time open command from DealBroker Negotiator to choose or ask for details.",
     "decision_relay": "Retrieve a signed agreement and check its Riverbit testnet fingerprint. Send deal <deal-id> from the buyer or seller agent.",
 }
+AVATAR_BASE = "https://raw.githubusercontent.com/OmniTechSolutionsCA/winterhack-2026/decision-card-go-live/docs/assets"
+AVATAR_URLS = {
+    "brief_builder": f"{AVATAR_BASE}/negotiator.png",
+    "decision_desk": f"{AVATAR_BASE}/approval_desk.png",
+    "decision_relay": f"{AVATAR_BASE}/verifier.png",
+}
 STARTERS = {
     "brief_builder": {
         "Check an agent's price before negotiating":
@@ -83,7 +89,10 @@ class DealBrokerAgent(Agent):
 
     def _build_registration_profile(self):
         profile = super()._build_registration_profile()
-        return profile.model_copy(update={"starter_prompts": list(STARTERS[self.role_name])})
+        return profile.model_copy(update={
+            "starter_prompts": list(STARTERS[self.role_name]),
+            "avatar_url": AVATAR_URLS[self.role_name],
+        })
 
 
 USAGE = {
@@ -626,6 +635,7 @@ def build_agent(
     agent = DealBrokerAgent(
         name=NAMES[role], seed=seed, port=port, mailbox=live,
         description=DESCRIPTIONS[role],
+        avatar_url=AVATAR_URLS[role],
         readme_path=str(readme) if live and readme.is_file() else None,
         publish_agent_details=live, report_events=live, enable_agent_inspector=live,
         host="127.0.0.1",  # inbound traffic arrives through the mailbox, not the LAN

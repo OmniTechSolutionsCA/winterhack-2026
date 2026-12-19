@@ -31,13 +31,13 @@ def test_proxy_negotiation_counter_confirm_and_receipt(store, monkeypatch):
     msgs = _outbox(store)
     assert len(msgs) == 1 and msgs[0]["peer"] == "seller_agent"
     assert "8 credits" in msgs[0]["body"]
-    assert "14" not in msgs[0]["body"]
+    assert "14" not in msgs[0]["body"].replace(pid, "")
 
     # Seller counters above max_budget (20 > 14): broker counters up toward budget without leaking 14.
     r1 = proxy.route_reply(store, "seller_agent", f"counter {pid} 20")
     assert r1["status"] == "awaiting_seller"
     assert 8 < r1["offer"] <= 14
-    assert "14" not in r1["message"]
+    assert "14" not in r1["message"].replace(pid, "")
 
     # Seller counters within max_budget (13 <= 14): broker asks seller to confirm.
     r2 = proxy.route_reply(store, "seller_agent", "13 credits")
